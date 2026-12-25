@@ -10,12 +10,11 @@ from django.db.models.functions import Round
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django_filters.rest_framework.backends import DjangoFilterBackend
-from rest_framework import filters, generics, parsers, status, viewsets
+from rest_framework import filters, mixins, parsers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
-from rest_framework.throttling import ScopedRateThrottle
 
 from . import paginators, perms, serializers, utils
 from .models import (
@@ -39,12 +38,47 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 
+class ActionThrottleScopeMixin:
+    throttle_scope_map: dict[str, str] = {}
+
+    def get_throttles(self):
+        if self.action in self.throttle_scope_map:
+            self.throttle_scope = self.throttle_scope_map[self.action]
+        return super().get_throttles()
+
+
+def _prefetch_appointment_items(queryset, *, include_test_result: bool = False):
+    service_select = ("test_result", "service") if include_test_result else ("service",)
+    return queryset.prefetch_related(
+        Prefetch(
+            "prescription_set",
+            queryset=Prescription.objects.filter(active=True).prefetch_related(
+                Prefetch(
+                    "details",
+                    queryset=PrescriptionDetail.objects.filter(
+                        active=True
+                    ).select_related("medicine"),
+                )
+            ),
+        ),
+        Prefetch(
+            "services",
+            queryset=AppointmentService.objects.filter(active=True).select_related(
+                *service_select
+            ),
+        ),
+    )
+
+
 class AppointmentViewSet(
-    viewsets.ViewSet,
-    generics.ListAPIView,
-    generics.RetrieveAPIView,
-    generics.UpdateAPIView,
+    ActionThrottleScopeMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.CreateModelMixin,
+    mixins.UpdateModelMixin,
+    viewsets.GenericViewSet,
 ):
+    http_method_names = ["get", "post", "patch", "head", "options"]
     pagination_class = paginators.AppointmentPaginator
     filter_backends = [
         filters.SearchFilter,
@@ -61,6 +95,20 @@ class AppointmentViewSet(
         "symptoms",
         "reason",
     ]
+    throttle_scope = "appointment"
+    throttle_scope_map = {
+        "create": "booking",
+        "checkout": "checkout",
+        "list": "appointment_read",
+        "retrieve": "appointment_read",
+        "today": "appointment_read",
+        "doctors": "appointment_read",
+        "partial_update": "appointment_update",
+        "prescriptions": "appointment_prescriptions",
+        "services": "appointment_services_action",
+        "review": "appointment_review",
+        "chat_rooms": "appointment_chat_rooms",
+    }
 
     def get_queryset(self):
         user = self.request.user
@@ -77,46 +125,13 @@ class AppointmentViewSet(
             queryset = queryset.filter(user=user)
 
         if self.action == "retrieve":
-            queryset = queryset.select_related("diagnosis").prefetch_related(
-                Prefetch(
-                    "prescription_set",
-                    queryset=Prescription.objects.filter(active=True).prefetch_related(
-                        Prefetch(
-                            "details",
-                            queryset=PrescriptionDetail.objects.filter(
-                                active=True
-                            ).select_related("medicine"),
-                        )
-                    ),
-                ),
-                Prefetch(
-                    "services",
-                    queryset=AppointmentService.objects.filter(
-                        active=True
-                    ).select_related("test_result", "service"),
-                ),
+            queryset = _prefetch_appointment_items(
+                queryset.select_related("diagnosis"),
+                include_test_result=True,
             )
         elif self.action == "checkout":
-            queryset = queryset.prefetch_related(
-                Prefetch(
-                    "services",
-                    queryset=AppointmentService.objects.filter(
-                        active=True
-                    ).select_related("service"),
-                ),
-                Prefetch(
-                    "prescription_set",
-                    queryset=Prescription.objects.filter(active=True).prefetch_related(
-                        Prefetch(
-                            "details",
-                            queryset=PrescriptionDetail.objects.filter(
-                                active=True
-                            ).select_related("medicine"),
-                        )
-                    ),
-                ),
-            )
-        elif self.action in ["list", "today"]:
+            queryset = _prefetch_appointment_items(queryset, include_test_result=False)
+        elif self.action in ("list", "today"):
             queryset = queryset.order_by("-start", "-id")
         elif self.action == "doctors":
             queryset = queryset.filter(status=Appointment.AppointmentStatus.COMPLETED)
@@ -125,68 +140,28 @@ class AppointmentViewSet(
     def get_serializer_class(self):
         if self.action == "retrieve":
             return serializers.DetailAppointmentSerializer
-        elif self.action == "partial_update":
+        if self.action in ("update", "partial_update"):
             return serializers.AppointmentUpdateSerializer
         return serializers.AppointmentSerializer
 
     def get_permissions(self):
         if self.action == "create":
             return [IsAuthenticated()]
-        elif (
-            self.action in ["services", "prescriptions"]
+        if (
+            self.action in ("services", "prescriptions")
             and self.request.method == "POST"
         ):
             return [perms.AppointmentDoctor()]
-        elif self.action in ["partial_update", "chat_rooms"]:
-            return [perms.AppointmentOwnerOrDoctor()]
-        elif self.action in ["review", "checkout"]:
+        if self.action in ("review", "checkout"):
             return [perms.AppointmentOwner()]
-        elif self.action == "today":
+        if self.action == "today":
             return [perms.IsDoctor()]
         return [perms.AppointmentOwnerOrDoctor()]
 
-    def get_throttles(self):
-        if self.action == "create":
-            self.throttle_scope = "booking"
-        elif self.action == "checkout":
-            self.throttle_scope = "checkout"
-        elif self.action in [
-            "list",
-            "retrieve",
-            "today",
-            "status",
-            "doctors",
-            "video_call_info",
-        ]:
-            self.throttle_scope = "appointment_read"
-        elif self.action == "partial_update":
-            self.throttle_scope = "appointment_update"
-        elif self.action == "prescriptions":
-            self.throttle_scope = "appointment_prescriptions"
-        elif self.action == "services":
-            self.throttle_scope = "appointment_services_action"
-        elif self.action == "review":
-            self.throttle_scope = "appointment_review"
-        elif self.action == "chat_rooms":
-            self.throttle_scope = "appointment_chat_rooms"
-        else:
-            self.throttle_scope = "appointment"
+    def perform_create(self, serializer):
+        serializer.save(user=self.request.user)
 
-        return [ScopedRateThrottle()]
-
-    def create(self, request):
-        serializer = serializers.AppointmentSerializer(
-            data=request.data, context={"request": request}
-        )
-        serializer.is_valid(raise_exception=True)
-        serializer.save(user=request.user)
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
-
-    @action(
-        methods=["get"],
-        url_path="doctors",
-        detail=False,
-    )
+    @action(methods=["get"], url_path="doctors", detail=False)
     def doctors(self, request):
         completed_appointments = self.get_queryset()
         doctor_ids = completed_appointments.values_list(
@@ -196,11 +171,7 @@ class AppointmentViewSet(
         serializer = serializers.DoctorSerializer(doctors, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
-    @action(
-        methods=["get"],
-        url_path="today",
-        detail=False,
-    )
+    @action(methods=["get"], url_path="today", detail=False)
     def today(self, request):
         queryset = self.get_queryset().filter(
             doctor_id=request.user.id,
@@ -214,15 +185,11 @@ class AppointmentViewSet(
         serializer = serializers.AppointmentSerializer(queryset, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
-    @action(
-        detail=True,
-        methods=["get", "post"],
-        url_path="prescriptions",
-    )
-    def prescriptions(self, request, pk):
+    @action(detail=True, methods=["get", "post"], url_path="prescriptions")
+    def prescriptions(self, request, pk=None):
         appointment = self.get_object()
 
-        if self.request.method == "GET":
+        if request.method == "GET":
             prescriptions = appointment.prescription_set.filter(
                 active=True
             ).prefetch_related(
@@ -250,11 +217,13 @@ class AppointmentViewSet(
         appointment = self.get_object()
 
         if request.method == "GET":
-            q = appointment.services.filter(active=True).select_related(
-                "service", "test_result"
-            )
+            appointment_services = appointment.services.filter(
+                active=True
+            ).select_related("service", "test_result")
             return Response(
-                serializers.AppointmentServiceSerializer(q, many=True).data,
+                serializers.AppointmentServiceSerializer(
+                    appointment_services, many=True
+                ).data,
                 status=status.HTTP_200_OK,
             )
 
@@ -301,7 +270,8 @@ class AppointmentViewSet(
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
-class AppointmentServiceViewSet(viewsets.ViewSet, generics.UpdateAPIView):
+class AppointmentServiceViewSet(mixins.UpdateModelMixin, viewsets.GenericViewSet):
+    http_method_names = ["get", "post", "patch", "head", "options"]
     queryset = AppointmentService.objects.filter(active=True).select_related(
         "appointment__doctor__user"
     )
@@ -330,9 +300,17 @@ class AppointmentServiceViewSet(viewsets.ViewSet, generics.UpdateAPIView):
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
-class PrescriptionViewSet(viewsets.ViewSet, generics.RetrieveAPIView):
+class PrescriptionViewSet(
+    ActionThrottleScopeMixin,
+    mixins.RetrieveModelMixin,
+    viewsets.GenericViewSet,
+):
     permission_classes = [perms.AppointmentDoctor]
     serializer_class = serializers.PrescriptionSerializer
+    throttle_scope = "prescription"
+    throttle_scope_map = {
+        "details": "prescription_details",
+    }
 
     def get_queryset(self):
         queryset = Prescription.objects.filter(active=True).select_related(
@@ -350,16 +328,9 @@ class PrescriptionViewSet(viewsets.ViewSet, generics.RetrieveAPIView):
         return queryset
 
     def get_serializer_class(self):
-        if self.action in ["details"]:
+        if self.action == "details":
             return serializers.PrescriptionDetailSerializer
         return serializers.PrescriptionSerializer
-
-    def get_throttles(self):
-        if self.action == "details":
-            self.throttle_scope = "prescription_details"
-        else:
-            self.throttle_scope = "prescription"
-        return [ScopedRateThrottle()]
 
     @action(methods=["post"], url_path="details", detail=True)
     def details(self, request, pk=None):
@@ -373,7 +344,7 @@ class PrescriptionViewSet(viewsets.ViewSet, generics.RetrieveAPIView):
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
-class PrescriptionDetailViewSet(viewsets.GenericViewSet):
+class PrescriptionDetailViewSet(mixins.DestroyModelMixin, viewsets.GenericViewSet):
     queryset = PrescriptionDetail.objects.filter(active=True).select_related(
         "prescription__appointment__doctor__user", "medicine"
     )
@@ -381,27 +352,25 @@ class PrescriptionDetailViewSet(viewsets.GenericViewSet):
     permission_classes = [perms.AppointmentDoctor]
     throttle_scope = "prescription_details"
 
-    def destroy(self, request, pk=None):
-        detail = self.get_object()
-        serializer = serializers.PrescriptionDetailSerializer(detail)
-        serializer.delete(detail)
-        return Response(status=status.HTTP_204_NO_CONTENT)
+    def perform_destroy(self, instance):
+        serializer = self.get_serializer(instance)
+        serializer.delete(instance)
 
 
-class DiseaseViewSet(viewsets.ViewSet, generics.ListAPIView, generics.RetrieveAPIView):
+class DiseaseViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Disease.objects.filter(active=True)
     serializer_class = serializers.DiseaseSerializer
     permission_classes = [perms.IsDoctorOrAdmin]
     throttle_scope = "disease"
 
 
-class SpecialtyViewSet(viewsets.ViewSet, generics.ListAPIView):
+class SpecialtyViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     queryset = Specialty.objects.filter(active=True)
     serializer_class = serializers.SpecialtySerializer
     throttle_scope = "specialty"
 
 
-class ServiceViewSet(viewsets.ViewSet, generics.ListAPIView, generics.RetrieveAPIView):
+class ServiceViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Service.objects.filter(active=True)
     throttle_scope = "service"
 
@@ -413,7 +382,8 @@ class ServiceViewSet(viewsets.ViewSet, generics.ListAPIView, generics.RetrieveAP
     @action(methods=["get"], url_path="popular", detail=False)
     def popular_services(self, request):
         popular = (
-            Service.objects.filter(active=True, appointmentservice__active=True)
+            self.get_queryset()
+            .filter(appointmentservice__active=True)
             .annotate(total=Count("appointmentservice__id"))
             .filter(total__gt=0)
             .order_by("-total")[:5]
@@ -422,7 +392,7 @@ class ServiceViewSet(viewsets.ViewSet, generics.ListAPIView, generics.RetrieveAP
         return Response(serializer.data, status=status.HTTP_200_OK)
 
 
-class MedicineViewSet(viewsets.ViewSet, generics.ListAPIView, generics.RetrieveAPIView):
+class MedicineViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Medicine.objects.filter(active=True)
     permission_classes = [perms.IsDoctorOrAdmin]
     pagination_class = paginators.MedicinePaginator
@@ -439,37 +409,34 @@ class MedicineViewSet(viewsets.ViewSet, generics.ListAPIView, generics.RetrieveA
         return serializers.MedicineSerializer
 
 
-class MedicineCategoryViewSet(viewsets.ViewSet, generics.ListAPIView):
+class MedicineCategoryViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     queryset = MedicineCategory.objects.filter(active=True)
     serializer_class = serializers.MedicineCategorySerializer
     permission_classes = [perms.IsDoctorOrAdmin]
     throttle_scope = "medicine_category"
 
 
-class UserViewSet(viewsets.ViewSet, generics.CreateAPIView):
+class UserViewSet(
+    ActionThrottleScopeMixin,
+    mixins.CreateModelMixin,
+    viewsets.GenericViewSet,
+):
     queryset = User.objects.filter(is_active=True)
     parser_classes = [parsers.MultiPartParser, parsers.JSONParser]
     serializer_class = serializers.UserSerializer
+    throttle_scope = "current_user"
+    throttle_scope_map = {
+        "create": "register",
+        "current_user": "current_user",
+        "patient_profile": "patient_profile",
+    }
 
     def get_permissions(self):
         if self.action == "create":
             return [AllowAny()]
         return [IsAuthenticated()]
 
-    def get_throttles(self):
-        if self.action == "create":
-            self.throttle_scope = "register"
-        elif self.action == "current_user":
-            self.throttle_scope = "current_user"
-        elif self.action == "patient_profile":
-            self.throttle_scope = "patient_profile"
-        return [ScopedRateThrottle()]
-
-    @action(
-        methods=["get", "patch"],
-        url_path="current-user",
-        detail=False,
-    )
+    @action(methods=["get", "patch"], url_path="current-user", detail=False)
     def current_user(self, request):
         u = request.user
         if request.method == "PATCH":
@@ -477,7 +444,7 @@ class UserViewSet(viewsets.ViewSet, generics.CreateAPIView):
                 u, data=request.data, partial=True
             )
             serializer.is_valid(raise_exception=True)
-            u = serializer.save()
+            serializer.save()
             return Response(serializer.data, status=status.HTTP_200_OK)
         return Response(serializers.UserSerializer(u).data, status=status.HTTP_200_OK)
 
@@ -496,34 +463,29 @@ class UserViewSet(viewsets.ViewSet, generics.CreateAPIView):
                 status=status.HTTP_200_OK,
             )
 
-        elif request.method == "POST":
+        if request.method == "POST":
             if PatientProfile.objects.filter(user=request.user).exists():
                 return Response(
                     {"err": "Đã có hồ sơ rồi"}, status=status.HTTP_400_BAD_REQUEST
                 )
             serializer = serializers.PatientProfileSerializer(
-                data=request.data, context={"request": self.request}
+                data=request.data, context={"request": request}
             )
             serializer.is_valid(raise_exception=True)
             serializer.save(user=request.user)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
 
-        elif request.method == "PATCH":
-            profile = get_object_or_404(
-                PatientProfile.objects.select_related("user"), user=request.user
-            )
-            serializer = serializers.PatientProfileSerializer(
-                profile, data=request.data, partial=True
-            )
-            serializer.is_valid(raise_exception=True)
-            serializer.save()
-            return Response(serializer.data, status=status.HTTP_200_OK)
+        profile = get_object_or_404(
+            PatientProfile.objects.select_related("user"), user=request.user
+        )
+        serializer = serializers.PatientProfileSerializer(
+            profile, data=request.data, partial=True
+        )
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data, status=status.HTTP_200_OK)
 
-    @action(
-        methods=["post"],
-        url_path="register-device",
-        detail=False,
-    )
+    @action(methods=["post"], url_path="register-device", detail=False)
     def register_device(self, request):
         serializer = serializers.FCMDeviceSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -537,7 +499,7 @@ class UserViewSet(viewsets.ViewSet, generics.CreateAPIView):
         return Response(status=status.HTTP_200_OK)
 
 
-class DoctorViewSet(viewsets.ViewSet, generics.ListAPIView):
+class DoctorViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     queryset = Doctor.objects.select_related("user", "specialty")
     serializer_class = serializers.DoctorSerializer
     pagination_class = paginators.DoctorPaginator
@@ -554,16 +516,19 @@ class DoctorViewSet(viewsets.ViewSet, generics.ListAPIView):
         methods=["get"], url_path="popular", detail=False, permission_classes=[AllowAny]
     )
     def popular(self, request):
-        queryset = self.get_queryset()
-        doctors = queryset.annotate(
-            appointment_count=Count(
-                "doctor_appointments",
-                filter=Q(
-                    doctor_appointments__status=Appointment.AppointmentStatus.COMPLETED,
+        doctors = (
+            self.get_queryset()
+            .annotate(
+                appointment_count=Count(
+                    "doctor_appointments",
+                    filter=Q(
+                        doctor_appointments__status=Appointment.AppointmentStatus.COMPLETED,
+                    ),
                 ),
-            ),
-            avg_rating=Round(Avg("doctor_appointments__review__rating"), 2),
-        ).order_by("-avg_rating", "-appointment_count")[:5]
+                avg_rating=Round(Avg("doctor_appointments__review__rating"), 2),
+            )
+            .order_by("-avg_rating", "-appointment_count")[:5]
+        )
         serializer = serializers.DoctorSerializer(doctors, many=True)
         return Response(serializer.data)
 
