@@ -79,8 +79,6 @@ REST_FRAMEWORK = {
         "medicine_category": "20/m",
         "medicine": "20/m",
         "doctor": "20/m",
-        "doctor_schedule": "20/m",
-        "report": "20/m",
     },
 }
 
