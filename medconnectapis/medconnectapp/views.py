@@ -1,3 +1,5 @@
+import logging
+
 from django.db.models import (
     Avg,
     Count,
@@ -5,10 +7,12 @@ from django.db.models import (
     Q,
 )
 from django.db.models.functions import Round
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django_filters.rest_framework.backends import DjangoFilterBackend
 from rest_framework import filters, generics, parsers, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -28,8 +32,11 @@ from .models import (
     PrescriptionDetail,
     Service,
     Specialty,
+    TestResult,
     User,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class AppointmentViewSet(
@@ -57,6 +64,9 @@ class AppointmentViewSet(
 
     def get_queryset(self):
         user = self.request.user
+        if getattr(self, "swagger_fake_view", False) or not user.is_authenticated:
+            return Appointment.objects.none()
+
         queryset = Appointment.objects.filter(active=True).select_related(
             "user", "doctor__user"
         )
@@ -303,7 +313,9 @@ class AppointmentServiceViewSet(viewsets.ViewSet, generics.UpdateAPIView):
     def test_results(self, request, pk=None):
         appointment_service = self.get_object()
         if request.method == "GET":
-            result = appointment_service.test_result
+            result = get_object_or_404(
+                TestResult, appointment_service=appointment_service
+            )
             return Response(
                 serializers.TestResultSerializer(result).data,
                 status=status.HTTP_200_OK,
@@ -438,7 +450,11 @@ class UserViewSet(viewsets.ViewSet, generics.CreateAPIView):
     queryset = User.objects.filter(is_active=True)
     parser_classes = [parsers.MultiPartParser, parsers.JSONParser]
     serializer_class = serializers.UserSerializer
-    permission_classes = [IsAuthenticated]
+
+    def get_permissions(self):
+        if self.action == "create":
+            return [AllowAny()]
+        return [IsAuthenticated()]
 
     def get_throttles(self):
         if self.action == "create":
@@ -457,7 +473,9 @@ class UserViewSet(viewsets.ViewSet, generics.CreateAPIView):
     def current_user(self, request):
         u = request.user
         if request.method == "PATCH":
-            serializer = serializers.SimpleUserSerializer(u, data=request.data)
+            serializer = serializers.SimpleUserSerializer(
+                u, data=request.data, partial=True
+            )
             serializer.is_valid(raise_exception=True)
             u = serializer.save()
             return Response(serializer.data, status=status.HTTP_200_OK)
@@ -470,8 +488,8 @@ class UserViewSet(viewsets.ViewSet, generics.CreateAPIView):
     )
     def patient_profile(self, request):
         if request.method == "GET":
-            profile = PatientProfile.objects.select_related("user").get(
-                user=request.user
+            profile = get_object_or_404(
+                PatientProfile.objects.select_related("user"), user=request.user
             )
             return Response(
                 serializers.PatientProfileSerializer(profile).data,
@@ -491,8 +509,8 @@ class UserViewSet(viewsets.ViewSet, generics.CreateAPIView):
             return Response(serializer.data, status=status.HTTP_201_CREATED)
 
         elif request.method == "PATCH":
-            profile = PatientProfile.objects.select_related("user").get(
-                user=request.user
+            profile = get_object_or_404(
+                PatientProfile.objects.select_related("user"), user=request.user
             )
             serializer = serializers.PatientProfileSerializer(
                 profile, data=request.data, partial=True
@@ -551,7 +569,29 @@ class DoctorViewSet(viewsets.ViewSet, generics.ListAPIView):
 
 
 class PaymentViewSet(viewsets.GenericViewSet):
-    queryset = Payment.objects.filter(active=True).select_related("appointment")
+    queryset = (
+        Payment.objects.filter(active=True)
+        .select_related("appointment")
+        .prefetch_related(
+            Prefetch(
+                "appointment__services",
+                queryset=AppointmentService.objects.filter(active=True).select_related(
+                    "service"
+                ),
+            ),
+            Prefetch(
+                "appointment__prescription_set",
+                queryset=Prescription.objects.filter(active=True).prefetch_related(
+                    Prefetch(
+                        "details",
+                        queryset=PrescriptionDetail.objects.filter(
+                            active=True
+                        ).select_related("medicine"),
+                    )
+                ),
+            ),
+        )
+    )
     permission_classes = [perms.AppointmentOwner]
     throttle_scope = "payment"
     serializer_class = serializers.PaymentSerializer
@@ -585,6 +625,7 @@ class PaymentViewSet(viewsets.GenericViewSet):
         url_path="zalopay-callback",
         detail=False,
         permission_classes=[AllowAny],
+        throttle_classes=[],
     )
     def callback(self, request):
         res = {}
@@ -598,7 +639,11 @@ class PaymentViewSet(viewsets.GenericViewSet):
             serializer.save()
             res["return_code"] = 1
             res["return_message"] = "Thanh toán thành công"
+        except ValidationError:
+            res["return_code"] = -1
+            res["return_message"] = "Dữ liệu thanh toán không hợp lệ"
         except Exception:
+            logger.exception("Unexpected error processing ZaloPay callback")
             res["return_code"] = 0
             res["return_message"] = "Có lỗi khi thanh toán"
         return Response(res, status=status.HTTP_200_OK)
@@ -615,7 +660,7 @@ class StreamViewSet(viewsets.ViewSet):
     )
     def token(self, request):
         user_id = str(request.user.id)
-        token = utils.chat_client.create_token(user_id, expiration=3600)
+        token = utils.get_chat_client().create_token(user_id, expiration=3600)
 
         return Response(
             {

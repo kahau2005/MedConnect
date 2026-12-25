@@ -1,7 +1,7 @@
 import hashlib
 import hmac
 import json
-import os
+import logging
 
 import firebase_admin
 import requests
@@ -11,26 +11,26 @@ from firebase_admin import credentials, messaging
 from getstream.models import ChannelInput, ChannelMemberRequest, UserRequest
 from getstream.stream import Stream
 
-ZALOPAY_CONFIG = {
-    "APP_ID": settings.ZALOPAY_APP_ID,
-    "KEY1": settings.ZALOPAY_KEY1,
-    "KEY2": settings.ZALOPAY_KEY2,
-    "ENDPOINT": "https://sb-openapi.zalopay.vn/v2",
-}
+logger = logging.getLogger(__name__)
+
+_chat_client: Stream | None = None
 
 
 def create_order(
     order_id,
     amount,
     description=None,
-    callback_url="https://medconnect-aca.icydesert-d50d1a9e.southeastasia.azurecontainerapps.io/payments/zalopay-callback/",
+    callback_url=None,
 ):
-    app_id = ZALOPAY_CONFIG["APP_ID"]
-    key1 = ZALOPAY_CONFIG["KEY1"]
-    endpoint = f"{ZALOPAY_CONFIG['ENDPOINT']}/create"
-    trans_id = f"{timezone.now().strftime('%y%m%d_%H%M%S')}_{order_id}"
+    app_id = settings.ZALOPAY_APP_ID
+    key1 = settings.ZALOPAY_KEY1
+    endpoint = f"{settings.ZALOPAY_ENDPOINT.rstrip('/')}/create"
+    resolved_callback_url = callback_url or settings.ZALOPAY_CALLBACK_URL
+
     now = timezone.now()
+    trans_id = f"{now.strftime('%y%m%d_%H%M%S')}_{order_id}"
     app_time = int(now.timestamp() * 1000)
+    amount_int = int(amount)
 
     embed_data = json.dumps({})
     item = json.dumps([])
@@ -40,22 +40,26 @@ def create_order(
         "app_trans_id": trans_id,
         "app_user": "demo_user",
         "app_time": app_time,
-        "amount": int(amount),
+        "amount": amount_int,
         "description": description,
         "item": item,
         "embed_data": embed_data,
         "bank_code": "",
-        "callback_url": callback_url,
+        "callback_url": resolved_callback_url,
     }
 
-    data_str = f"{app_id}|{trans_id}|{params.get('app_user')}|{amount}|{app_time}|{embed_data}|{item}"
+    data_str = (
+        f"{app_id}|{trans_id}|{params['app_user']}|{amount_int}"
+        f"|{app_time}|{embed_data}|{item}"
+    )
 
     mac = hmac.new(
         key1.encode("utf-8"), data_str.encode("utf-8"), hashlib.sha256
     ).hexdigest()
     params["mac"] = mac
 
-    response = requests.post(endpoint, data=params)
+    response = requests.post(endpoint, data=params, timeout=10)
+    response.raise_for_status()
     result = response.json()
 
     result["app_trans_id"] = trans_id
@@ -66,22 +70,36 @@ def verify_callback(data):
     mac = data.get("mac")
     data_str = data.get("data")
 
-    if not mac or not data_str:
+    if not mac or not data_str or not isinstance(data_str, str):
         return False, "Thiếu mac hoặc data trong request"
 
+    key2 = settings.ZALOPAY_KEY2
+    if not key2:
+        logger.error("ZALOPAY_KEY2 is not configured")
+        return False, "Thiếu cấu hình xác thực thanh toán"
+
     mac_key2 = hmac.new(
-        ZALOPAY_CONFIG["KEY2"].encode("utf-8"), data_str.encode("utf-8"), hashlib.sha256
+        key2.encode("utf-8"), data_str.encode("utf-8"), hashlib.sha256
     ).hexdigest()
 
-    if hmac.compare_digest(mac, mac_key2):
-        return True, json.loads(data_str)
-    return False, "Mac nhận được không đúng"
+    if not hmac.compare_digest(str(mac), mac_key2):
+        return False, "Mac nhận được không đúng"
+
+    try:
+        parsed = json.loads(data_str)
+    except json.JSONDecodeError:
+        return False, "Dữ liệu callback không phải JSON hợp lệ"
+
+    if not isinstance(parsed, dict):
+        return False, "Dữ liệu callback không hợp lệ"
+
+    return True, parsed
 
 
-if not firebase_admin._apps:
-    cred_path = os.path.join(settings.BASE_DIR, "firebase-credentials.json")
-    cred = credentials.Certificate(cred_path)
-    firebase_admin.initialize_app(cred)
+def _ensure_firebase_app():
+    if not firebase_admin._apps:
+        cred = credentials.Certificate(settings.FIREBASE_CREDENTIALS_PATH)
+        firebase_admin.initialize_app(cred)
 
 
 def send_push_notification(tokens, title, body, data=None):
@@ -90,6 +108,8 @@ def send_push_notification(tokens, title, body, data=None):
 
     if isinstance(tokens, str):
         tokens = [tokens]
+
+    _ensure_firebase_app()
 
     android_conf = messaging.AndroidConfig(
         priority="high",
@@ -104,16 +124,33 @@ def send_push_notification(tokens, title, body, data=None):
         tokens=tokens,
         android=android_conf,
     )
-    response = messaging.send_each_for_multicast(message)
-    return response
+    return messaging.send_each_for_multicast(message)
 
 
-chat_client = Stream(
-    api_key=settings.STREAM_API_KEY, api_secret=settings.STREAM_API_SECRET
-)
+def extract_invalid_fcm_tokens(tokens, batch_response):
+    if not tokens or not batch_response:
+        return []
+    invalid_tokens = []
+    for token, resp in zip(tokens, batch_response.responses, strict=False):
+        if not resp.success and isinstance(
+            resp.exception, messaging.UnregisteredError
+        ):
+            invalid_tokens.append(token)
+    return invalid_tokens
+
+
+def get_chat_client() -> Stream:
+    global _chat_client
+    if _chat_client is None:
+        _chat_client = Stream(
+            api_key=settings.STREAM_API_KEY,
+            api_secret=settings.STREAM_API_SECRET,
+        )
+    return _chat_client
 
 
 def get_or_create_chatroom(appointment):
+    client = get_chat_client()
     channel_id = f"appointment_{appointment.id + 700}"
     doctor_id = str(appointment.doctor_id)
     patient_id = str(appointment.user_id)
@@ -121,11 +158,11 @@ def get_or_create_chatroom(appointment):
         f"{appointment.doctor.user.first_name} {appointment.doctor.user.last_name}"
     )
     patient_fullname = f"{appointment.user.first_name} {appointment.user.last_name}"
-    chat_client.upsert_users(
+    client.upsert_users(
         UserRequest(id=doctor_id, name=doctor_fullname, role="user"),
         UserRequest(id=patient_id, name=patient_fullname, role="user"),
     )
-    channel = chat_client.chat.channel("messaging", channel_id)
+    channel = client.chat.channel("messaging", channel_id)
     channel.get_or_create(
         data=ChannelInput(
             created_by_id=doctor_id,

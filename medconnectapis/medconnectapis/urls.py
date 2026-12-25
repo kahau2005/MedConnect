@@ -1,4 +1,4 @@
-from django.urls import include, path, re_path
+from django.urls import include, path
 from drf_yasg import openapi
 from drf_yasg.views import get_schema_view
 from rest_framework import permissions
@@ -7,11 +7,9 @@ from medconnectapp.admin import admin_site
 
 schema_view = get_schema_view(
     openapi.Info(
-        title="Snippets API",
+        title="MedConnect API",
         default_version="v1",
-        description="Test description",
-        terms_of_service="https://www.google.com/policies/terms/",
-        contact=openapi.Contact(email="contact@snippets.local"),
+        description="REST API for the MedConnect online clinic platform.",
         license=openapi.License(name="BSD License"),
     ),
     public=True,
@@ -21,7 +19,6 @@ schema_view = get_schema_view(
 urlpatterns = [
     path("", include("medconnectapp.urls")),
     path("admin/", admin_site.urls),
-    re_path(r"^ckeditor/", include("ckeditor_uploader.urls")),
     path(
         "swagger<format>/", schema_view.without_ui(cache_timeout=0), name="schema-json"
     ),

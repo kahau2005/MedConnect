@@ -1,11 +1,11 @@
-import datetime
+from datetime import datetime
 
 from django.contrib import admin
 from django.db.models import Case, CharField, Count, Sum, Value, When
 from django.db.models.functions import ExtractYear, Now, TruncMonth
 from django.template.response import TemplateResponse
 from django.urls import path
-from django.utils.safestring import mark_safe
+from django.utils.html import format_html
 from django_celery_beat.admin import (
     ClockedScheduleAdmin,
     CrontabScheduleAdmin,
@@ -87,8 +87,8 @@ class MyAdminSite(admin.AdminSite):
                 service_qs = service_qs.filter(appointment__start__date__gte=parsed)
                 disease_qs = disease_qs.filter(start__date__gte=parsed)
                 payment_qs = payment_qs.filter(created_at__date__gte=parsed)
-            except Exception:
-                pass
+            except ValueError:
+                from_date = ""
 
         if to_date:
             try:
@@ -96,8 +96,8 @@ class MyAdminSite(admin.AdminSite):
                 service_qs = service_qs.filter(appointment__start__date__lte=parsed)
                 disease_qs = disease_qs.filter(start__date__lte=parsed)
                 payment_qs = payment_qs.filter(created_at__date__lte=parsed)
-            except Exception:
-                pass
+            except ValueError:
+                to_date = ""
 
         services = list(
             service_qs.values("service__name")
@@ -113,12 +113,16 @@ class MyAdminSite(admin.AdminSite):
 
         total_revenue = payment_qs.aggregate(total=Sum("total_amount"))["total"] or 0
 
-        revenue_by_date = list(
-            payment_qs.annotate(date=TruncMonth("created_at"))
-            .values("date")
-            .annotate(daily_total=Sum("total_amount"))
-            .order_by("date")
-        )
+        revenue_by_month = [
+            {
+                "month": row["month"].strftime("%m/%Y") if row["month"] else "",
+                "monthly_total": float(row["monthly_total"] or 0),
+            }
+            for row in payment_qs.annotate(month=TruncMonth("created_at"))
+            .values("month")
+            .annotate(monthly_total=Sum("total_amount"))
+            .order_by("month")
+        ]
 
         context = {
             **self.each_context(request),
@@ -128,7 +132,7 @@ class MyAdminSite(admin.AdminSite):
             "services": services,
             "diseases": diseases,
             "total_revenue": total_revenue,
-            "revenue_by_date": revenue_by_date,
+            "revenue_by_month": revenue_by_month,
             "from_date": from_date or "",
             "to_date": to_date or "",
         }
@@ -141,7 +145,7 @@ class MyServiceAdmin(admin.ModelAdmin):
 
     def image_view(self, service):
         if service.image:
-            return mark_safe(f"<img src='{service.image.url}' width='400' />")
+            return format_html('<img src="{}" width="400" />', service.image.url)
         return None
 
 
@@ -150,7 +154,7 @@ class MyUserAdmin(admin.ModelAdmin):
 
     def image_view(self, user):
         if user.avatar:
-            return mark_safe(f"<img src='{user.avatar.url}' width='400' />")
+            return format_html('<img src="{}" width="400" />', user.avatar.url)
         return None
 
 
@@ -159,7 +163,7 @@ class MySpecialtyAdmin(admin.ModelAdmin):
 
     def image_view(self, specialty):
         if specialty.image:
-            return mark_safe(f"<img src='{specialty.image.url}' width='200' />")
+            return format_html('<img src="{}" width="200" />', specialty.image.url)
         return None
 
 
