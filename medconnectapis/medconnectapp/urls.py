@@ -30,6 +30,3 @@ router.register("stream", views.StreamViewSet, basename="stream")
 urlpatterns = [
     path("", include(router.urls)),
 ]
-urlpatterns = [
-    path("", include(router.urls)),
-]

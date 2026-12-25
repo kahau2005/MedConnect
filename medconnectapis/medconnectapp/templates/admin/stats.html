@@ -15,10 +15,12 @@
         </button>
     </form>
 
-
     <div style="display: flex; flex-wrap: wrap; gap: 20px;">
         <div style="width: 70%;">
             <canvas id="ageChart"></canvas>
+        </div>
+        <div style="width: 70%;">
+            <canvas id="genderChart"></canvas>
         </div>
         <div style="width: 70%;">
             <canvas id="specialtyChart"></canvas>
@@ -35,62 +37,66 @@
     </div>
     <h1>Tổng doanh thu: {{ total_revenue }} VNĐ</h1>
 
+    {{ age_groups|json_script:"age-groups-data" }}
+    {{ genders|json_script:"genders-data" }}
+    {{ specialties|json_script:"specialties-data" }}
+    {{ services|json_script:"services-data" }}
+    {{ diseases|json_script:"diseases-data" }}
+    {{ revenue_by_month|json_script:"revenue-data" }}
+
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 
     <script>
         window.onload = function () {
-            let ageLabels = [];
-            let ageData = [];
-            {% for a in age_groups %}
-                ageLabels.push('{{ a.age_group }}');
-                ageData.push({{ a.total }});
-            {% endfor %}
+            const readData = (id) => JSON.parse(document.getElementById(id).textContent);
 
+            const ageGroups = readData('age-groups-data');
             new Chart(document.getElementById('ageChart'), {
                 type: 'pie',
                 data: {
-                    labels: ageLabels,
+                    labels: ageGroups.map(a => a.age_group),
                     datasets: [{
                         label: 'Số lượng',
-                        data: ageData,
+                        data: ageGroups.map(a => a.total),
                     }]
                 },
                 options: {plugins: {title: {display: true, text: 'Phân bố độ tuổi'}}}
             });
 
-            let specLabels = [];
-            let specData = [];
-            {% for s in specialties %}
-                specLabels.push('{{ s.doctor__specialty__name }}');
-                specData.push({{ s.total }});
-            {% endfor %}
+            const genders = readData('genders-data');
+            new Chart(document.getElementById('genderChart'), {
+                type: 'pie',
+                data: {
+                    labels: genders.map(g => g.gender),
+                    datasets: [{
+                        label: 'Số lượng',
+                        data: genders.map(g => g.total),
+                    }]
+                },
+                options: {plugins: {title: {display: true, text: 'Phân bố giới tính'}}}
+            });
 
+            const specialties = readData('specialties-data');
             new Chart(document.getElementById('specialtyChart'), {
                 type: 'bar',
                 data: {
-                    labels: specLabels,
+                    labels: specialties.map(s => s.doctor__specialty__name),
                     datasets: [{
                         label: 'Số lượng bệnh nhân',
-                        data: specData,
+                        data: specialties.map(s => s.total),
                     }]
                 },
                 options: {plugins: {title: {display: true, text: 'Bệnh nhân theo Chuyên khoa'}}}
             });
 
-            let servLabels = [];
-            let servData = [];
-            {% for s in services %}
-                servLabels.push('{{ s.service__name }}');
-                servData.push({{ s.total_quantity }});
-            {% endfor %}
-
+            const services = readData('services-data');
             new Chart(document.getElementById('serviceChart'), {
                 type: 'bar',
                 data: {
-                    labels: servLabels,
+                    labels: services.map(s => s.service__name),
                     datasets: [{
                         label: 'Lượt sử dụng',
-                        data: servData,
+                        data: services.map(s => s.total_quantity),
                         backgroundColor: '#ff9020'
                     }]
                 },
@@ -100,43 +106,31 @@
                 }
             });
 
-            let diseaseLabels = [];
-            let diseaseData = [];
-            {% for d in diseases %}
-                diseaseLabels.push('{{ d.diagnosis__name }}');
-                diseaseData.push({{ d.total_appointments }});
-            {% endfor %}
-
+            const diseases = readData('diseases-data');
             new Chart(document.getElementById('diseaseChart'), {
                 type: 'bar',
                 data: {
-                    labels: diseaseLabels,
+                    labels: diseases.map(d => d.diagnosis__name),
                     datasets: [{
                         label: 'Số ca',
-                        data: diseaseData,
+                        data: diseases.map(d => d.total_appointments),
                         backgroundColor: '#ff6384'
                     }]
                 },
                 options: {plugins: {title: {display: true, text: 'Thống kê bệnh'}}}
             });
 
-            let revenueLabels = [];
-            let revenueData = [];
-            {% for r in revenue_by_date %}
-                revenueLabels.push('{{ r.date|date:"d/m/Y" }}');
-                revenueData.push({{ r.daily_total }});
-            {% endfor %}
-
+            const revenue = readData('revenue-data');
             new Chart(document.getElementById('revenueChart'), {
                 type: 'line',
                 data: {
-                    labels: revenueLabels,
+                    labels: revenue.map(r => r.month),
                     datasets: [{
-                        label: 'Doanh thu',
-                        data: revenueData,
+                        label: 'Doanh thu theo tháng',
+                        data: revenue.map(r => r.monthly_total),
                     }]
                 },
-                options: {plugins: {title: {display: true, text: 'Thống kê doanh thu'}}}
+                options: {plugins: {title: {display: true, text: 'Thống kê doanh thu theo tháng'}}}
             });
         };
     </script>

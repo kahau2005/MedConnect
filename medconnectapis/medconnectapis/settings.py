@@ -2,17 +2,30 @@ import os
 from pathlib import Path
 
 import cloudinary
-import pymysql
 from dotenv import load_dotenv
-
-from medconnectapp.apps import MedconnectappConfig
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-env_path = os.path.join(BASE_DIR, ".env")
-load_dotenv(env_path)
+load_dotenv(BASE_DIR / ".env")
 
-DEBUG = True
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    return os.environ.get(name, str(default)).strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _env_list(name: str, default: list[str] | None = None) -> list[str]:
+    raw = os.environ.get(name)
+    if not raw:
+        return default or []
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+DEBUG = _env_bool("DEBUG", False)
 
 
 OAUTH2_PROVIDER = {
@@ -27,7 +40,6 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "django.contrib.humanize",
-    "ckeditor_uploader",
     "rest_framework",
     "drf_yasg",
     "django_filters",
@@ -85,20 +97,27 @@ MIDDLEWARE = [
     "medconnectapp.middleware.OAuthMiddleware",
 ]
 
-STATIC_ROOT = os.path.join(BASE_DIR, "staticfiles")
-STATICFILES_STORAGE = "whitenoise.storage.CompressedManifestStaticFilesStorage"
+STATIC_ROOT = BASE_DIR / "staticfiles"
+STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+    },
+    "staticfiles": {
+        "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
+    },
+}
 
-CORS_ALLOW_ALL_ORIGINS = True
-ALLOWED_HOSTS = ["*"]
+CORS_ALLOW_ALL_ORIGINS = _env_bool("CORS_ALLOW_ALL_ORIGINS", DEBUG)
+CORS_ALLOWED_ORIGINS = _env_list("CORS_ALLOWED_ORIGINS")
+ALLOWED_HOSTS = _env_list("ALLOWED_HOSTS", ["localhost", "127.0.0.1"])
 
-MEDIA_ROOT = "%s/medconnectapp/static/" % BASE_DIR
-CKEDITOR_UPLOAD_PATH = "images/ckeditors/"
+MEDIA_ROOT = BASE_DIR / "medconnectapp" / "static"
 ROOT_URLCONF = "medconnectapis.urls"
 
 TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
-        "DIRS": [os.path.join(BASE_DIR, "medconnectapp", "templates")],
+        "DIRS": [BASE_DIR / "medconnectapp" / "templates"],
         "APP_DIRS": True,
         "OPTIONS": {
             "context_processors": [
@@ -113,15 +132,19 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "medconnectapis.wsgi.application"
 
+_db_options: dict = {}
+if _env_bool("DB_SSL_REQUIRED", False):
+    _db_options["ssl"] = {"ssl-mode": "REQUIRED"}
+
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.mysql",
         "NAME": os.environ.get("DB_NAME", "medconnectdb"),
         "USER": os.environ.get("DB_USER", "root"),
-        "PASSWORD": os.environ.get("DB_PASSWORD", "root"),
-        "HOST": os.environ.get("DB_HOST", ""),
-        "PORT": "3306",
-        "OPTIONS": {},
+        "PASSWORD": os.environ.get("DB_PASSWORD", ""),
+        "HOST": os.environ.get("DB_HOST", "127.0.0.1"),
+        "PORT": os.environ.get("DB_PORT", "3306"),
+        "OPTIONS": _db_options,
     }
 }
 SECRET_KEY = os.environ.get("SECRET_KEY")
@@ -141,6 +164,16 @@ CLIENT_SECRET = os.getenv("CLIENT_SECRET")
 ZALOPAY_APP_ID = os.getenv("ZALOPAY_APP_ID")
 ZALOPAY_KEY1 = os.getenv("ZALOPAY_KEY1")
 ZALOPAY_KEY2 = os.getenv("ZALOPAY_KEY2")
+ZALOPAY_ENDPOINT = os.getenv("ZALOPAY_ENDPOINT", "https://sb-openapi.zalopay.vn/v2")
+ZALOPAY_CALLBACK_URL = os.getenv(
+    "ZALOPAY_CALLBACK_URL",
+    "https://medconnect-aca.icydesert-d50d1a9e.southeastasia.azurecontainerapps.io/payments/zalopay-callback/",
+)
+
+FIREBASE_CREDENTIALS_PATH = os.getenv(
+    "FIREBASE_CREDENTIALS_PATH",
+    str(BASE_DIR / "firebase-credentials.json"),
+)
 
 CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL", "redis://localhost:6379/0")
 CELERY_RESULT_BACKEND = None
@@ -155,9 +188,6 @@ CELERY_WORKER_CONCURRENCY = 1
 
 STREAM_API_KEY = os.getenv("STREAM_API_KEY")
 STREAM_API_SECRET = os.getenv("STREAM_API_SECRET")
-
-pymysql.version_info = (2, 2, 7)
-pymysql.install_as_MySQLdb()
 
 
 AUTH_PASSWORD_VALIDATORS = [
@@ -192,9 +222,12 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
-CSRF_TRUSTED_ORIGINS = [
-    "https://medconnect-aca.icydesert-d50d1a9e.southeastasia.azurecontainerapps.io"
-]
+CSRF_TRUSTED_ORIGINS = _env_list(
+    "CSRF_TRUSTED_ORIGINS",
+    [
+        "https://medconnect-aca.icydesert-d50d1a9e.southeastasia.azurecontainerapps.io",
+    ],
+)
 
 LOGGING = {
     "version": 1,
@@ -205,9 +238,13 @@ LOGGING = {
         },
     },
     "loggers": {
+        "medconnectapp": {
+            "handlers": ["console"],
+            "level": os.environ.get("DJANGO_LOG_LEVEL", "INFO"),
+        },
         "django.db.backends": {
             "handlers": ["console"],
-            "level": "DEBUG",
+            "level": "DEBUG" if _env_bool("DB_DEBUG_SQL", False) else "WARNING",
         },
     },
 }
