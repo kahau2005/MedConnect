@@ -25,6 +25,7 @@ import SelectorModal from "../../components/SelectorModel/SelectorModal";
 import Apis, { authApis, endpoint } from "../../configs/Apis";
 import { UserContext } from "../../contexts/UserContext";
 import LoadingModal from "../../components/LoadingModel/LoadingModel";
+import { formatClinicDateTime } from "../../helpers/DateTime";
 import Style from "./Style";
 
 const Appointment = () => {
@@ -158,14 +159,7 @@ const Appointment = () => {
     try {
       setLoading(true);
 
-      const year = inputDate.getFullYear();
-      const month = String(inputDate.getMonth() + 1).padStart(2, "0");
-      const day = String(inputDate.getDate()).padStart(2, "0");
-
-      const hours = String(inputTime.hours).padStart(2, "0");
-      const minutes = String(inputTime.minutes).padStart(2, "0");
-
-      const startDateTime = `${year}-${month}-${day} ${hours}:${minutes}:00`;
+      const startDateTime = formatClinicDateTime(inputDate, inputTime);
 
       const payload = {
         doctor: selectedDoctor.user_id || selectedDoctor.id,

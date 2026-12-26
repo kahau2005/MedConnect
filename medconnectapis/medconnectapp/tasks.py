@@ -1,12 +1,19 @@
+import logging
 from datetime import timedelta
 
 from celery import shared_task
 from django.core.cache import cache
 from django.db.models import Prefetch
 from django.utils import timezone
+from firebase_admin import messaging
 
 from medconnectapp.models import Appointment, FCMDevice, Medicine, MedicineAlert, User
 from medconnectapp.utils import extract_invalid_fcm_tokens, send_push_notification
+
+logger = logging.getLogger(__name__)
+
+_REMINDER_LOCK_TTL_SECONDS = 300
+_REMINDER_SENT_TTL_SECONDS = 86400
 
 
 def _send_and_cleanup_fcm(tokens, title, body, data=None):
@@ -22,6 +29,24 @@ def _send_and_cleanup_fcm(tokens, title, body, data=None):
     if invalid_tokens:
         FCMDevice.objects.filter(token__in=invalid_tokens).update(active=False)
     return response
+
+
+def _summarize_fcm_batch(batch_response) -> tuple[int, bool]:
+    """Return (success_count, has_transient_failure) from an FCM BatchResponse."""
+    if not batch_response:
+        return 0, True
+
+    responses = getattr(batch_response, "responses", None) or []
+    success_count = 0
+    has_transient_failure = False
+
+    for resp in responses:
+        if getattr(resp, "success", False):
+            success_count += 1
+        elif not isinstance(getattr(resp, "exception", None), messaging.UnregisteredError):
+            has_transient_failure = True
+
+    return success_count, has_transient_failure
 
 
 @shared_task(
@@ -124,13 +149,20 @@ def check_upcoming_appointment():
         )
     )
 
+    failed_appointment_ids: list[int] = []
+
     for app in appointments:
         tokens = [device.token for device in app.user.active_fcm_devices]
         if not tokens:
             continue
 
-        dedup_key = f"appointment_remind:{app.id}:{today.isoformat()}"
-        if not cache.add(dedup_key, True, timeout=86400):
+        day_tag = today.isoformat()
+        sent_key = f"appointment_remind:sent:{app.id}:{day_tag}"
+        lock_key = f"appointment_remind:lock:{app.id}:{day_tag}"
+
+        if cache.get(sent_key):
+            continue
+        if not cache.add(lock_key, "sending", timeout=_REMINDER_LOCK_TTL_SECONDS):
             continue
 
         days_left = max((timezone.localtime(app.start).date() - today).days, 0)
@@ -139,9 +171,25 @@ def check_upcoming_appointment():
         else:
             body = f"Bạn có lịch khám vào {days_left} ngày tới với {app.doctor}"
 
-        _send_and_cleanup_fcm(
-            tokens=tokens,
-            title="Nhắc nhở lịch khám",
-            body=body,
-            data={"type": "appointment_remind", "appointment_id": str(app.id)},
+        try:
+            response = _send_and_cleanup_fcm(
+                tokens=tokens,
+                title="Nhắc nhở lịch khám",
+                body=body,
+                data={"type": "appointment_remind", "appointment_id": str(app.id)},
+            )
+            success_count, has_transient_failure = _summarize_fcm_batch(response)
+            if success_count > 0:
+                cache.set(sent_key, "sent", timeout=_REMINDER_SENT_TTL_SECONDS)
+            elif has_transient_failure:
+                failed_appointment_ids.append(app.id)
+        except Exception:
+            logger.exception("Failed sending appointment reminder for appointment=%s", app.id)
+            failed_appointment_ids.append(app.id)
+        finally:
+            cache.delete(lock_key)
+
+    if failed_appointment_ids:
+        raise RuntimeError(
+            f"Transient FCM delivery failures for appointments: {failed_appointment_ids}"
         )

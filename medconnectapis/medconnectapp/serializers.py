@@ -1,18 +1,14 @@
-import logging
 import re
-from datetime import timedelta
 
 import nh3
-import requests
-from django.db import transaction
-from django.db.models import F
 from django.utils import timezone
 from PIL import Image
 from rest_framework import serializers
-from rest_framework.exceptions import APIException
 from rest_framework.serializers import ModelSerializer
 
-from medconnectapp import utils
+from medconnectapp.services import appointments as appointment_service
+from medconnectapp.services import payments as payment_service
+from medconnectapp.services import prescriptions as prescription_service
 
 from .models import (
     Appointment,
@@ -33,16 +29,21 @@ from .models import (
     User,
 )
 
-logger = logging.getLogger(__name__)
 
-
-class PaymentGatewayError(APIException):
-    status_code = 502
-    default_detail = {"err": "Lỗi kết nối cổng thanh toán ZaloPay"}
-    default_code = "payment_gateway_error"
+def _reject_html(
+    attrs: dict, fields: tuple[str, ...], error_msg: str = "Dữ liệu không hợp lệ"
+):
+    for field in fields:
+        value = attrs.get(field)
+        if isinstance(value, str) and nh3.is_html(value):
+            raise serializers.ValidationError({"err": error_msg})
 
 
 class PrescriptionDetailSerializer(ModelSerializer):
+    medicine = serializers.PrimaryKeyRelatedField(
+        queryset=Medicine.objects.filter(active=True),
+        required=True,
+    )
     quantity = serializers.IntegerField(min_value=1)
     dose = serializers.IntegerField(min_value=1)
     frequency = serializers.IntegerField(min_value=1)
@@ -65,68 +66,19 @@ class PrescriptionDetailSerializer(ModelSerializer):
         data["medicine"] = {"id": instance.medicine_id, "name": instance.medicine.name}
         return data
 
-    @transaction.atomic
     def create(self, validated_data):
-        prescription = self.context.get("prescription")
-        if prescription.appointment.status != Appointment.AppointmentStatus.PENDING:
-            raise serializers.ValidationError(
-                {"err": "Trạng thái lịch khám không hợp lệ"}
-            )
-
-        medicine = validated_data["medicine"]
-        quantity = validated_data["quantity"]
-        today = timezone.localdate()
-
-        updated = Medicine.objects.filter(
-            pk=medicine.pk,
-            active=True,
-            expired__gte=today,
-            stock__gte=quantity,
-        ).update(
-            stock=F("stock") - quantity,
-            updated_at=timezone.now(),
-        )
-
-        if updated == 0:
-            current_med = Medicine.objects.filter(pk=medicine.pk, active=True).first()
-            if not current_med:
-                raise serializers.ValidationError({"err": "Không tìm thấy thuốc"})
-            if current_med.expired < today:
-                raise serializers.ValidationError({"err": "Thuốc đã hết hạn sử dụng"})
-            raise serializers.ValidationError({"err": "Không đủ số lượng tồn kho"})
-
-        return PrescriptionDetail.objects.create(
-            prescription=prescription,
-            medicine=medicine,
-            unit_price=medicine.unit_price,
-            quantity=quantity,
+        return prescription_service.add_prescription_detail(
+            prescription=self.context["prescription"],
+            medicine=validated_data["medicine"],
+            quantity=validated_data["quantity"],
             dose=validated_data["dose"],
             frequency=validated_data["frequency"],
             duration_day=validated_data["duration_day"],
             instruction=validated_data.get("instruction"),
         )
 
-    @transaction.atomic
     def delete(self, instance):
-        appointment = instance.prescription.appointment
-        if appointment.status != Appointment.AppointmentStatus.PENDING:
-            raise serializers.ValidationError(
-                {"err": "Trạng thái lịch khám không hợp lệ"}
-            )
-
-        updated = PrescriptionDetail.objects.filter(
-            pk=instance.pk,
-            active=True,
-        ).update(active=False, updated_at=timezone.now())
-
-        if updated == 0:
-            return
-
-        Medicine.objects.filter(pk=instance.medicine_id).update(
-            stock=F("stock") + instance.quantity,
-            updated_at=timezone.now(),
-        )
-        instance.active = False
+        prescription_service.remove_prescription_detail(detail=instance)
 
 
 class PrescriptionSerializer(ModelSerializer):
@@ -157,11 +109,9 @@ class SimplePrescriptionSerializer(ModelSerializer):
             "updated_at": {"read_only": True},
         }
 
-    def validate(self, attrs):
-        appointment = self.context.get("appointment")
-        if appointment.status != Appointment.AppointmentStatus.PENDING:
-            raise serializers.ValidationError({"err": "Trạng thái không hợp lệ"})
-        return attrs
+    def create(self, validated_data):
+        appointment = validated_data.get("appointment") or self.context["appointment"]
+        return prescription_service.create_prescription(appointment=appointment)
 
 
 class DoctorSerializer(ModelSerializer):
@@ -185,7 +135,9 @@ class DoctorSerializer(ModelSerializer):
         data["first_name"] = user.first_name
         data["last_name"] = user.last_name
         data["email"] = user.email
-        data["avatar"] = user.avatar.url
+        data["avatar"] = (
+            user.avatar.url if hasattr(user.avatar, "url") else str(user.avatar)
+        )
         return data
 
 
@@ -198,6 +150,7 @@ class AppointmentSerializer(ModelSerializer):
             "user": {"read_only": True},
             "status": {"read_only": True},
             "active": {"read_only": True},
+            "end": {"read_only": True},
             "symptoms": {"read_only": True},
             "diagnosis": {"read_only": True},
             "doctor": {"write_only": True},
@@ -210,101 +163,27 @@ class AppointmentSerializer(ModelSerializer):
             "doctor_info",
             "status",
             "start",
+            "end",
             "reason",
             "symptoms",
             "diagnosis",
         ]
 
     def validate(self, attrs):
-        request = self.context.get("request")
-        user = request.user if request and request.user else None
-        if user and user.role == User.UserRole.PATIENT:
-            if not hasattr(user, "patient_profile"):
-                raise serializers.ValidationError({"err": "Thiếu hồ sơ bệnh nhân"})
-
-        doctor = attrs.get("doctor")
-        start = attrs.get("start")
-
-        if doctor and user and doctor.user_id == user.id:
-            raise serializers.ValidationError(
-                {"err": "Bác sĩ không thể tự đặt lịch khám với chính mình"}
-            )
-
-        if start:
-            now = timezone.now()
-            if start <= now:
-                raise serializers.ValidationError(
-                    {"err": "Đặt lịch khám trong quá khứ"}
-                )
-
-        if doctor and start:
-            candidate_schedules = doctor.doctorschedule_set.filter(
-                active=True,
-                start_time__lte=start,
-                start_time__gte=start - timedelta(hours=24),
-            )
-            matching_schedule = None
-            for schedule in candidate_schedules:
-                shift_end = schedule.start_time + timedelta(hours=schedule.hours)
-                slot_end = start + timedelta(minutes=schedule.duration)
-                if schedule.start_time <= start and slot_end <= shift_end:
-                    matching_schedule = schedule
-                    break
-
-            if not matching_schedule:
-                raise serializers.ValidationError(
-                    {"err": "Bác sĩ không làm việc vào khung giờ này"}
-                )
-            attrs["_schedule_duration"] = matching_schedule.duration
-
-        input_fields = ["reason", "symptoms"]
-        for field in input_fields:
-            if field in attrs and isinstance(attrs.get(field), str):
-                if nh3.is_html(attrs.get(field)):
-                    raise serializers.ValidationError({"err": "Dữ liệu không hợp lệ"})
+        _reject_html(attrs, ("reason", "symptoms"))
         return attrs
 
-    @transaction.atomic
     def create(self, validated_data):
-        start = validated_data["start"]
-        duration = validated_data.pop("_schedule_duration", 15)
-        doctor = Doctor.objects.select_for_update().get(
-            pk=validated_data["doctor"].pk
+        request = self.context.get("request")
+        patient = validated_data.get("user") or (request.user if request else None)
+        if patient is None:
+            raise serializers.ValidationError({"err": "Thiếu thông tin người dùng"})
+        return appointment_service.book_appointment(
+            patient=patient,
+            doctor=validated_data["doctor"],
+            start=validated_data["start"],
+            reason=validated_data.get("reason"),
         )
-        active_statuses = [
-            Appointment.AppointmentStatus.SCHEDULED,
-            Appointment.AppointmentStatus.PENDING,
-        ]
-        window_start = start - timedelta(minutes=duration)
-        window_end = start + timedelta(minutes=duration)
-
-        overlapped_doctor = Appointment.objects.filter(
-            active=True,
-            doctor=doctor,
-            status__in=active_statuses,
-            start__lt=window_end,
-            start__gt=window_start,
-        )
-        if overlapped_doctor.exists():
-            raise serializers.ValidationError(
-                {"err": "Thời gian đặt trùng với lịch khám khác"}
-            )
-
-        user = validated_data.get("user")
-        if user is not None:
-            overlapped_patient = Appointment.objects.filter(
-                active=True,
-                user=user,
-                status__in=active_statuses,
-                start__lt=window_end,
-                start__gt=window_start,
-            )
-            if overlapped_patient.exists():
-                raise serializers.ValidationError(
-                    {"err": "Bạn đã có lịch khám khác trong khung giờ này"}
-                )
-
-        return super().create(validated_data)
 
 
 class AppointmentUpdateSerializer(AppointmentSerializer):
@@ -314,6 +193,7 @@ class AppointmentUpdateSerializer(AppointmentSerializer):
             "user": {"read_only": True},
             "doctor": {"read_only": True},
             "start": {"read_only": True},
+            "end": {"read_only": True},
             "active": {"read_only": True},
             "reason": {"read_only": True},
             "status": {"read_only": False},
@@ -321,53 +201,16 @@ class AppointmentUpdateSerializer(AppointmentSerializer):
             "diagnosis": {"read_only": False},
         }
 
-    def validate(self, attrs):
-        request = self.context.get("request")
-        if request and request.user:
-            user = request.user
-
-            if user.role == User.UserRole.PATIENT:
-                if "symptoms" in attrs or "diagnosis" in attrs:
-                    raise serializers.ValidationError(
-                        {"err": "Bệnh nhân không có quyền cập nhật"}
-                    )
-
-        return super().validate(attrs)
-
-    def validate_status(self, value):
-        if not self.instance:
-            return value
-
-        user = self.context.get("request").user
-        current_status = self.instance.status
-
-        if value == Appointment.AppointmentStatus.COMPLETED:
-            raise serializers.ValidationError(
-                {"err": "Không được tự ý hoàn thành lịch khám"}
-            )
-
-        if user.role == User.UserRole.PATIENT:
-            if value != Appointment.AppointmentStatus.CANCELED:
-                raise serializers.ValidationError(
-                    {"err": "Bệnh nhân chỉ có quyền hủy lịch khám"}
-                )
-            if current_status != Appointment.AppointmentStatus.SCHEDULED:
-                raise serializers.ValidationError(
-                    {"err": "Chỉ có thể hủy lịch khám ở trạng thái đã đặt"}
-                )
-
-        elif user.role == User.UserRole.DOCTOR:
-            if value == current_status:
-                return value
-            if current_status != Appointment.AppointmentStatus.SCHEDULED or value not in (
-                Appointment.AppointmentStatus.PENDING,
-                Appointment.AppointmentStatus.CANCELED,
-            ):
-                raise serializers.ValidationError(
-                    {"err": "Trạng thái lịch khám không hợp lệ"}
-                )
-
-        return value
+    def update(self, instance, validated_data):
+        return appointment_service.update_appointment(
+            appointment=instance,
+            actor=self.context["request"].user,
+            new_status=validated_data.get("status"),
+            symptoms=validated_data.get("symptoms"),
+            diagnosis=validated_data.get("diagnosis"),
+            has_symptoms="symptoms" in validated_data,
+            has_diagnosis="diagnosis" in validated_data,
+        )
 
 
 class ReviewSerializer(ModelSerializer):
@@ -382,27 +225,18 @@ class ReviewSerializer(ModelSerializer):
             "updated_at": {"read_only": True},
         }
 
-    def validate(self, attrs):
-        appointment = self.context.get("appointment")
-        if not appointment:
-            raise serializers.ValidationError({"err": "Thiếu thông tin lịch khám"})
-
-        if appointment.status != Appointment.AppointmentStatus.COMPLETED:
-            raise serializers.ValidationError(
-                {"err": "Trạng thái lịch khám không hợp lệ"}
-            )
-
-        if Review.objects.filter(appointment=appointment).exists():
-            raise serializers.ValidationError(
-                {"err": "Lịch khám này đã được đánh giá"}
-            )
-        return super().validate(attrs)
-
     def validate_comment(self, value):
-        if value:
-            if nh3.is_html(value):
-                raise serializers.ValidationError({"err": "Comment không hợp lệ"})
+        if value and nh3.is_html(value):
+            raise serializers.ValidationError({"err": "Comment không hợp lệ"})
         return value
+
+    def create(self, validated_data):
+        appointment = validated_data.get("appointment") or self.context["appointment"]
+        return appointment_service.create_review(
+            appointment=appointment,
+            rating=validated_data["rating"],
+            comment=validated_data.get("comment"),
+        )
 
 
 class TestResultSerializer(ModelSerializer):
@@ -419,26 +253,16 @@ class TestResultSerializer(ModelSerializer):
         }
 
     def validate(self, attrs):
-        if "conclusion" in attrs and isinstance(attrs.get("conclusion"), str):
-            if nh3.is_html(attrs.get("conclusion")):
-                raise serializers.ValidationError({"err": "Dữ liệu không hợp lệ"})
+        _reject_html(attrs, ("conclusion",))
         return attrs
 
     def create(self, validated_data):
-        request = self.context.get("request")
-        appointment_service = self.context.get("appointment_service")
-        appointment = appointment_service.appointment
-        if appointment.status != Appointment.AppointmentStatus.PENDING:
-            raise serializers.ValidationError(
-                {"err": "Trạng thái lịch khám không hợp lệ"}
-            )
-        if TestResult.objects.filter(appointment_service=appointment_service).exists():
-            raise serializers.ValidationError(
-                {"err": "Dịch vụ này đã có kết quả xét nghiệm"}
-            )
-        validated_data["tested_by"] = request.user.doctor_profile
-        return super().create(
-            {**validated_data, "appointment_service": appointment_service}
+        return appointment_service.create_test_result(
+            appointment_service=self.context["appointment_service"],
+            tested_by=self.context["request"].user.doctor_profile,
+            result_type=validated_data.get("result_type", TestResult.ResultType.OTHER),
+            result_data=validated_data.get("result_data"),
+            conclusion=validated_data.get("conclusion"),
         )
 
 
@@ -466,38 +290,19 @@ class AppointmentServiceSerializer(ModelSerializer):
         return data
 
     def create(self, validated_data):
-        appointment = self.context.get("appointment")
-        service = validated_data.get("service")
-        quantity = validated_data.get("quantity")
-
-        if appointment.status != Appointment.AppointmentStatus.PENDING:
-            raise serializers.ValidationError(
-                {"err": "Trạng thái lịch khám không hợp lệ"}
-            )
-        return AppointmentService.objects.create(
-            appointment=appointment,
-            service=service,
-            quantity=quantity,
-            unit_price=service.price,
+        return appointment_service.add_appointment_service(
+            appointment=self.context["appointment"],
+            service=validated_data["service"],
+            quantity=validated_data["quantity"],
         )
 
     def update(self, instance, validated_data):
-        appointment = instance.appointment
-        service = validated_data.get("service", instance.service)
-        quantity = validated_data.get("quantity", instance.quantity)
-        active = validated_data.get("active", instance.active)
-
-        if appointment.status != Appointment.AppointmentStatus.PENDING:
-            raise serializers.ValidationError(
-                {"err": "Trạng thái lịch khám không hợp lệ"}
-            )
-
-        instance.service = service
-        instance.quantity = quantity
-        instance.unit_price = service.price
-        instance.active = active
-        instance.save()
-        return instance
+        return appointment_service.update_appointment_service(
+            appointment_service=instance,
+            service=validated_data.get("service"),
+            quantity=validated_data.get("quantity"),
+            active=validated_data.get("active"),
+        )
 
 
 class DiseaseSerializer(ModelSerializer):
@@ -533,7 +338,11 @@ class SpecialtySerializer(ModelSerializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         if instance.image:
-            data["image"] = instance.image.url
+            data["image"] = (
+                instance.image.url
+                if hasattr(instance.image, "url")
+                else str(instance.image)
+            )
         return data
 
 
@@ -551,11 +360,7 @@ class PatientProfileSerializer(ModelSerializer):
         return value
 
     def validate(self, attrs):
-        input_fields = ["allergies", "chronic_diseases", "address"]
-        for field in input_fields:
-            if field in attrs and isinstance(attrs.get(field), str):
-                if nh3.is_html(attrs.get(field)):
-                    raise serializers.ValidationError({"err": "Dữ liệu không hợp lệ"})
+        _reject_html(attrs, ("allergies", "chronic_diseases", "address"))
         return attrs
 
 
@@ -591,17 +396,12 @@ class SimpleUserSerializer(ModelSerializer):
         return value
 
     def validate(self, attrs):
-        input_fields = ["first_name", "last_name"]
-        for field in input_fields:
-            if field in attrs and isinstance(attrs[field], str):
-                if nh3.is_html(attrs[field]):
-                    raise serializers.ValidationError({"err": "Dữ liệu không hợp lệ"})
+        _reject_html(attrs, ("first_name", "last_name"))
         return attrs
 
 
 class UserSerializer(SimpleUserSerializer):
-    class Meta:
-        model = SimpleUserSerializer.Meta.model
+    class Meta(SimpleUserSerializer.Meta):
         fields = SimpleUserSerializer.Meta.fields + ["username", "password"]
         extra_kwargs = {
             "role": {"read_only": True},
@@ -614,10 +414,7 @@ class UserSerializer(SimpleUserSerializer):
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
-
-        if "username" in attrs and isinstance(attrs.get("username"), str):
-            if nh3.is_html(attrs.get("username")):
-                raise serializers.ValidationError({"err": "Dữ liệu không hợp lệ"})
+        _reject_html(attrs, ("username",))
         return attrs
 
     def to_representation(self, instance):
@@ -645,7 +442,12 @@ class ServiceSerializer(ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        data["image"] = instance.image.url
+        if instance.image:
+            data["image"] = (
+                instance.image.url
+                if hasattr(instance.image, "url")
+                else str(instance.image)
+            )
         return data
 
 
@@ -683,38 +485,10 @@ class FCMDeviceSerializer(ModelSerializer):
 
 
 class PaymentCheckoutSerializer(serializers.Serializer):
-    def validate(self, attrs):
-        appointment = self.context.get("appointment")
-        if appointment.status != Appointment.AppointmentStatus.PENDING:
-            raise serializers.ValidationError(
-                {"err": "Trạng thái lịch khám không hợp lệ"}
-            )
-        return attrs
-
-    def save(self, **kwargs):
-        appointment = self.context.get("appointment")
-
-        service_total = 0
-        for s in appointment.services.filter(active=True):
-            service_total += s.quantity * s.unit_price
-
-        prescription_total = 0
-        for p in appointment.prescription_set.filter(active=True):
-            for d in p.details.filter(active=True):
-                prescription_total += d.quantity * d.unit_price
-
-        total_amount = service_total + prescription_total
-        payment, created = Payment.objects.get_or_create(
-            appointment=appointment, defaults={"total_amount": total_amount}
+    def create(self, validated_data):
+        return payment_service.checkout_appointment(
+            appointment=self.context["appointment"]
         )
-        if (
-            not created
-            and payment.status == Payment.PaymentStatus.PENDING
-            and payment.total_amount != total_amount
-        ):
-            payment.total_amount = total_amount
-            payment.save()
-        return payment
 
 
 class PaymentSerializer(ModelSerializer):
@@ -722,19 +496,28 @@ class PaymentSerializer(ModelSerializer):
 
     class Meta:
         model = Payment
-        fields = ["id", "status", "total_amount", "items", "created_at", "updated_at"]
+        fields = [
+            "id",
+            "status",
+            "total_amount",
+            "items",
+            "paid_at",
+            "created_at",
+            "updated_at",
+        ]
 
     def get_items(self, payment):
         items = []
-        for appointment_service in payment.appointment.services.all():
-            if not appointment_service.active:
+        for appointment_service_item in payment.appointment.services.all():
+            if not appointment_service_item.active:
                 continue
             items.append(
                 {
-                    "name": appointment_service.service.name,
-                    "quantity": appointment_service.quantity,
-                    "unit_price": appointment_service.unit_price,
-                    "total": appointment_service.quantity * appointment_service.unit_price,
+                    "name": appointment_service_item.service.name,
+                    "quantity": appointment_service_item.quantity,
+                    "unit_price": appointment_service_item.unit_price,
+                    "total": appointment_service_item.quantity
+                    * appointment_service_item.unit_price,
                     "type": "SERVICE",
                 }
             )
@@ -759,113 +542,10 @@ class PaymentSerializer(ModelSerializer):
 
 
 class ZaloPaySerializer(serializers.Serializer):
-    def validate(self, attrs):
-        payment = self.context.get("payment")
-        if payment.status == Payment.PaymentStatus.PAID:
-            raise serializers.ValidationError({"err": "Hóa đơn đã được thanh toán"})
-        return attrs
-
     def save(self, **kwargs):
-        payment = self.context.get("payment")
-
-        if payment.total_amount == 0:
-            with transaction.atomic():
-                locked_payment = (
-                    Payment.objects.select_for_update()
-                    .select_related("appointment")
-                    .get(pk=payment.pk)
-                )
-                if locked_payment.status == Payment.PaymentStatus.PAID:
-                    return None
-                locked_payment.status = Payment.PaymentStatus.PAID
-                locked_payment.save(update_fields=["status", "updated_at"])
-
-                appointment = locked_payment.appointment
-                appointment.status = Appointment.AppointmentStatus.COMPLETED
-                appointment.save(update_fields=["status", "updated_at"])
-
-                appointment.prescription_set.filter(active=True).update(
-                    status=Prescription.PrescriptionStatus.PAID
-                )
-            return None
-
-        description = f"Thanh toán lịch khám #{payment.appointment.id}"
-        try:
-            res = utils.create_order(
-                order_id=payment.id,
-                amount=int(payment.total_amount),
-                description=description,
-            )
-        except requests.RequestException as exc:
-            logger.exception("Failed to create ZaloPay order for payment %s", payment.id)
-            raise PaymentGatewayError() from exc
-
-        if res.get("return_code") != 1:
-            logger.error(
-                "ZaloPay rejected order creation for payment %s: %s",
-                payment.id,
-                res,
-            )
-            raise PaymentGatewayError(
-                detail={"err": res.get("return_message", "Có lỗi lúc tạo đơn thanh toán")}
-            )
-
-        payment.app_trans_id = res.get("app_trans_id")
-        payment.save(update_fields=["app_trans_id", "updated_at"])
-        return res
+        return payment_service.initiate_zalopay_payment(payment=self.context["payment"])
 
 
 class ZaloPayCallbackSerializer(serializers.Serializer):
-    def validate(self, attrs):
-        valid, data = utils.verify_callback(self.initial_data)
-        if not valid:
-            raise serializers.ValidationError({"err": "Xác thực callback thất bại"})
-        self._callback_data = data
-        return attrs
-
-    @transaction.atomic
-    def save(self, **kwargs):
-        data = self._callback_data
-        app_trans_id = data.get("app_trans_id")
-        zp_trans_id = data.get("zp_trans_id")
-        callback_amount = data.get("amount")
-
-        if not app_trans_id:
-            raise serializers.ValidationError({"err": "Thiếu app_trans_id trong callback"})
-
-        try:
-            payment = (
-                Payment.objects.select_for_update()
-                .select_related("appointment")
-                .get(app_trans_id=app_trans_id)
-            )
-        except Payment.DoesNotExist as exc:
-            raise serializers.ValidationError(
-                {"err": "Không tìm thấy giao dịch thanh toán"}
-            ) from exc
-
-        if payment.status == Payment.PaymentStatus.PAID:
-            return payment
-
-        if callback_amount is None or int(callback_amount) != int(payment.total_amount):
-            logger.warning(
-                "ZaloPay amount mismatch for app_trans_id=%s: expected=%s got=%s",
-                app_trans_id,
-                payment.total_amount,
-                callback_amount,
-            )
-            raise serializers.ValidationError({"err": "Số tiền thanh toán không khớp"})
-
-        payment.status = Payment.PaymentStatus.PAID
-        payment.zp_trans_id = (
-            str(zp_trans_id) if zp_trans_id is not None else payment.zp_trans_id
-        )
-        payment.save(update_fields=["status", "zp_trans_id", "updated_at"])
-
-        appointment = payment.appointment
-        appointment.status = Appointment.AppointmentStatus.COMPLETED
-        appointment.save(update_fields=["status", "updated_at"])
-        appointment.prescription_set.filter(active=True).update(
-            status=Prescription.PrescriptionStatus.PAID
-        )
-        return payment
+    def create(self, validated_data):
+        return payment_service.process_zalopay_callback(raw_payload=self.initial_data)
