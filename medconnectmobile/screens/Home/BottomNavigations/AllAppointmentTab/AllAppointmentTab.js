@@ -16,13 +16,15 @@ import { Feather, MaterialCommunityIcons } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useNavigation } from "@react-navigation/native";
 import DateTimePicker from "@react-native-community/datetimepicker";
-import dayjs from "dayjs";
-import utc from "dayjs/plugin/utc";
-dayjs.extend(utc);
 import Style from "./Style";
 import { authApis, endpoint } from "../../../../configs/Apis";
 import { UserContext } from "../../../../contexts/UserContext";
 import LoginPanel from "../../../../components/LoginPanel/LoginPanel";
+import {
+  formatClinicDisplay,
+  formatDateOnly,
+  parseDateOnly,
+} from "../../../../helpers/DateTime";
 
 const fmt = (n) => Math.round(n).toLocaleString("vi-VN") + "đ";
 
@@ -80,14 +82,7 @@ const AllAppointmentTab = () => {
     }
   };
 
-  const formatDateTime = (isoString) => {
-    if (!isoString) return { date: "--/--/----", time: "--:--" };
-    const d = dayjs.utc(isoString);
-    return {
-      date: d.format("DD/MM/YYYY"),
-      time: d.format("hh:mm A"),
-    };
-  };
+  const formatDateTime = (isoString) => formatClinicDisplay(isoString);
 
   const displaySelectedDate = (dateStr) => {
     if (!dateStr) return "Chọn ngày";
@@ -99,10 +94,7 @@ const AllAppointmentTab = () => {
     setShowDatePicker(false);
 
     if (event.type === "set" && selected) {
-      const year = selected.getFullYear();
-      const month = String(selected.getMonth() + 1).padStart(2, "0");
-      const day = String(selected.getDate()).padStart(2, "0");
-      setSelectedDate(`${year}-${month}-${day}`);
+      setSelectedDate(formatDateOnly(selected));
     } else if (event.type === "dismissed") {
       setShowDatePicker(false);
     }
@@ -646,7 +638,7 @@ const AllAppointmentTab = () => {
 
       {showDatePicker && (
         <DateTimePicker
-          value={selectedDate ? new Date(selectedDate) : new Date()}
+          value={parseDateOnly(selectedDate) || new Date()}
           mode="date"
           display="default"
           onChange={onDateChange}

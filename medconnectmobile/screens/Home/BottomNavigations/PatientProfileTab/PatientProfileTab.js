@@ -18,6 +18,10 @@ import { useNavigation } from "@react-navigation/native";
 import { UserContext } from "../../../../contexts/UserContext";
 import { authApis, endpoint } from "../../../../configs/Apis";
 import DateTimePicker from "@react-native-community/datetimepicker";
+import {
+  formatDateOnly,
+  parseDateOnly,
+} from "../../../../helpers/DateTime";
 import LoadingModal from "../../../../components/LoadingModel/LoadingModel";
 import LoginPanel from "../../../../components/LoginPanel/LoginPanel";
 import { unregisterDevice } from "../../../../configs/FCMService";
@@ -56,10 +60,7 @@ const PatientProfileTab = () => {
   const handleDateChange = (event, selectedDate) => {
     setShowDatePicker(false);
     if (selectedDate) {
-      const year = selectedDate.getFullYear();
-      const month = String(selectedDate.getMonth() + 1).padStart(2, "0");
-      const day = String(selectedDate.getDate()).padStart(2, "0");
-      setFormData({ ...formData, dob: `${year}-${month}-${day}` });
+      setFormData({ ...formData, dob: formatDateOnly(selectedDate) });
     }
   };
 
@@ -234,7 +235,7 @@ const PatientProfileTab = () => {
 
                   {showDatePicker && (
                     <DateTimePicker
-                      value={formData.dob ? new Date(formData.dob) : new Date()}
+                      value={parseDateOnly(formData.dob) || new Date()}
                       mode="date"
                       display="default"
                       maximumDate={new Date()}

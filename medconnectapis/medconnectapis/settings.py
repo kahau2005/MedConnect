@@ -79,6 +79,7 @@ REST_FRAMEWORK = {
         "medicine_category": "20/m",
         "medicine": "20/m",
         "doctor": "20/m",
+        "report": "20/m",
     },
 }
 
@@ -175,7 +176,8 @@ FIREBASE_CREDENTIALS_PATH = os.getenv(
 
 CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL", "redis://localhost:6379/0")
 CELERY_RESULT_BACKEND = None
-CELERY_TIMEZONE = "Asia/Ho_Chi_Minh"
+TIME_ZONE = os.environ.get("TIME_ZONE", "Asia/Ho_Chi_Minh")
+CELERY_TIMEZONE = TIME_ZONE
 CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
 CELERY_BROKER_TRANSPORT_OPTIONS = {
     "polling_interval": 30,
@@ -183,6 +185,21 @@ CELERY_BROKER_TRANSPORT_OPTIONS = {
 CELERY_BEAT_MAX_LOOP_INTERVAL = 30
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 CELERY_WORKER_CONCURRENCY = 1
+
+_redis_cache_url = os.environ.get("REDIS_CACHE_URL")
+if _redis_cache_url:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": _redis_cache_url,
+        }
+    }
+else:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        }
+    }
 
 STREAM_API_KEY = os.getenv("STREAM_API_KEY")
 STREAM_API_SECRET = os.getenv("STREAM_API_SECRET")
@@ -205,8 +222,6 @@ AUTH_PASSWORD_VALIDATORS = [
 
 
 LANGUAGE_CODE = "en-us"
-
-TIME_ZONE = "UTC"
 
 USE_I18N = True
 

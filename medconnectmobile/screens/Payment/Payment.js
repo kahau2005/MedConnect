@@ -98,6 +98,9 @@ const Payment = () => {
         endpoint.checkout(appointmentId),
       );
       setPaymentData(res.data);
+      if (res.data?.status === "PAID") {
+        setPaymentStatus("COMPLETED");
+      }
     } catch (error) {
       const errData = error?.response?.data?.err;
       const errorMessage = Array.isArray(errData)
@@ -119,7 +122,14 @@ const Payment = () => {
       const res = await authApis(user.access_token).post(
         endpoint.zalopay(paymentData.id),
       );
-      const zpTransToken = res.data.zp_trans_token;
+
+      if (res.data?.requires_payment === false || res.data?.status === "PAID") {
+        Alert.alert("Thành công", "Lịch khám đã được xác nhận hoàn tất!");
+        setPaymentStatus("COMPLETED");
+        return;
+      }
+
+      const zpTransToken = res.data?.zp_trans_token;
 
       if (!zpTransToken) {
         Alert.alert("Lỗi", "Không lấy được token thanh toán từ máy chủ.");
@@ -302,7 +312,11 @@ const Payment = () => {
                 )}
               </View>
               <Text style={Style.zaloText}>
-                {loadingPay ? "Đang xử lý..." : "Thanh toán với ZaloPay"}
+                {loadingPay
+                  ? "Đang xử lý..."
+                  : total === 0
+                    ? "Xác nhận hoàn tất"
+                    : "Thanh toán với ZaloPay"}
               </Text>
             </View>
             <Text style={Style.zaloAmount}>{fmt(total)}</Text>

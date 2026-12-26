@@ -17,6 +17,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from . import paginators, perms, serializers, utils
+from .filters import AppointmentFilter
 from .models import (
     Appointment,
     AppointmentService,
@@ -34,6 +35,10 @@ from .models import (
     TestResult,
     User,
 )
+from .services import DomainError
+from .services import reports as report_service
+from .services.datetime_utils import build_sargable_bounds
+from .services.exceptions import BusinessRuleError
 
 logger = logging.getLogger(__name__)
 
@@ -84,10 +89,7 @@ class AppointmentViewSet(
         filters.SearchFilter,
         DjangoFilterBackend,
     ]
-    filterset_fields = {
-        "status": ["exact"],
-        "start": ["date"],
-    }
+    filterset_class = AppointmentFilter
     search_fields = [
         "doctor__user__first_name",
         "doctor__user__last_name",
@@ -105,7 +107,9 @@ class AppointmentViewSet(
         "doctors": "appointment_read",
         "partial_update": "appointment_update",
         "prescriptions": "appointment_prescriptions",
+        "create_prescription": "appointment_prescriptions",
         "services": "appointment_services_action",
+        "create_service": "appointment_services_action",
         "review": "appointment_review",
         "chat_rooms": "appointment_chat_rooms",
     }
@@ -147,10 +151,7 @@ class AppointmentViewSet(
     def get_permissions(self):
         if self.action == "create":
             return [IsAuthenticated()]
-        if (
-            self.action in ("services", "prescriptions")
-            and self.request.method == "POST"
-        ):
+        if self.action in ("create_prescription", "create_service"):
             return [perms.AppointmentDoctor()]
         if self.action in ("review", "checkout"):
             return [perms.AppointmentOwner()]
@@ -173,9 +174,12 @@ class AppointmentViewSet(
 
     @action(methods=["get"], url_path="today", detail=False)
     def today(self, request):
+        today = timezone.localdate()
+        start_dt, end_dt = build_sargable_bounds(today, today)
         queryset = self.get_queryset().filter(
             doctor_id=request.user.id,
-            start__date=timezone.localdate(),
+            start__gte=start_dt,
+            start__lt=end_dt,
             status__in=[
                 Appointment.AppointmentStatus.SCHEDULED,
                 Appointment.AppointmentStatus.PENDING,
@@ -185,26 +189,27 @@ class AppointmentViewSet(
         serializer = serializers.AppointmentSerializer(queryset, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
-    @action(detail=True, methods=["get", "post"], url_path="prescriptions")
+    @action(detail=True, methods=["get"], url_path="prescriptions")
     def prescriptions(self, request, pk=None):
         appointment = self.get_object()
-
-        if request.method == "GET":
-            prescriptions = appointment.prescription_set.filter(
-                active=True
-            ).prefetch_related(
-                Prefetch(
-                    "details",
-                    queryset=PrescriptionDetail.objects.filter(
-                        active=True
-                    ).select_related("medicine"),
-                )
+        prescriptions = appointment.prescription_set.filter(
+            active=True
+        ).prefetch_related(
+            Prefetch(
+                "details",
+                queryset=PrescriptionDetail.objects.filter(
+                    active=True
+                ).select_related("medicine"),
             )
-            return Response(
-                serializers.PrescriptionSerializer(prescriptions, many=True).data,
-                status=status.HTTP_200_OK,
-            )
+        )
+        return Response(
+            serializers.PrescriptionSerializer(prescriptions, many=True).data,
+            status=status.HTTP_200_OK,
+        )
 
+    @prescriptions.mapping.post
+    def create_prescription(self, request, pk=None):
+        appointment = self.get_object()
         serializer = serializers.SimplePrescriptionSerializer(
             data=request.data, context={"appointment": appointment}
         )
@@ -212,21 +217,22 @@ class AppointmentViewSet(
         serializer.save(appointment=appointment)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
-    @action(methods=["get", "post"], url_path="services", detail=True)
+    @action(detail=True, methods=["get"], url_path="services")
     def services(self, request, pk=None):
         appointment = self.get_object()
+        appointment_services = appointment.services.filter(
+            active=True
+        ).select_related("service", "test_result")
+        return Response(
+            serializers.AppointmentServiceSerializer(
+                appointment_services, many=True
+            ).data,
+            status=status.HTTP_200_OK,
+        )
 
-        if request.method == "GET":
-            appointment_services = appointment.services.filter(
-                active=True
-            ).select_related("service", "test_result")
-            return Response(
-                serializers.AppointmentServiceSerializer(
-                    appointment_services, many=True
-                ).data,
-                status=status.HTTP_200_OK,
-            )
-
+    @services.mapping.post
+    def create_service(self, request, pk=None):
+        appointment = self.get_object()
         serializer = serializers.AppointmentServiceSerializer(
             data=request.data, context={"appointment": appointment}
         )
@@ -279,18 +285,20 @@ class AppointmentServiceViewSet(mixins.UpdateModelMixin, viewsets.GenericViewSet
     permission_classes = [perms.AppointmentDoctor]
     throttle_scope = "appointment_service"
 
-    @action(methods=["get", "post"], url_path="results", detail=True)
+    @action(methods=["get"], url_path="results", detail=True)
     def test_results(self, request, pk=None):
         appointment_service = self.get_object()
-        if request.method == "GET":
-            result = get_object_or_404(
-                TestResult, appointment_service=appointment_service
-            )
-            return Response(
-                serializers.TestResultSerializer(result).data,
-                status=status.HTTP_200_OK,
-            )
+        result = get_object_or_404(
+            TestResult, appointment_service=appointment_service
+        )
+        return Response(
+            serializers.TestResultSerializer(result).data,
+            status=status.HTTP_200_OK,
+        )
 
+    @test_results.mapping.post
+    def create_test_result(self, request, pk=None):
+        appointment_service = self.get_object()
         serializer = serializers.TestResultSerializer(
             data=request.data,
             context={"request": request, "appointment_service": appointment_service},
@@ -428,7 +436,10 @@ class UserViewSet(
     throttle_scope_map = {
         "create": "register",
         "current_user": "current_user",
+        "update_current_user": "current_user",
         "patient_profile": "patient_profile",
+        "create_patient_profile": "patient_profile",
+        "update_patient_profile": "patient_profile",
     }
 
     def get_permissions(self):
@@ -436,45 +447,51 @@ class UserViewSet(
             return [AllowAny()]
         return [IsAuthenticated()]
 
-    @action(methods=["get", "patch"], url_path="current-user", detail=False)
+    @action(methods=["get"], url_path="current-user", detail=False)
     def current_user(self, request):
-        u = request.user
-        if request.method == "PATCH":
-            serializer = serializers.SimpleUserSerializer(
-                u, data=request.data, partial=True
-            )
-            serializer.is_valid(raise_exception=True)
-            serializer.save()
-            return Response(serializer.data, status=status.HTTP_200_OK)
-        return Response(serializers.UserSerializer(u).data, status=status.HTTP_200_OK)
+        return Response(
+            serializers.UserSerializer(request.user).data,
+            status=status.HTTP_200_OK,
+        )
+
+    @current_user.mapping.patch
+    def update_current_user(self, request):
+        serializer = serializers.SimpleUserSerializer(
+            request.user, data=request.data, partial=True
+        )
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data, status=status.HTTP_200_OK)
 
     @action(
         detail=False,
-        methods=["get", "post", "patch"],
+        methods=["get"],
         url_path="current-user/patient-profile",
     )
     def patient_profile(self, request):
-        if request.method == "GET":
-            profile = get_object_or_404(
-                PatientProfile.objects.select_related("user"), user=request.user
-            )
+        profile = get_object_or_404(
+            PatientProfile.objects.select_related("user"), user=request.user
+        )
+        return Response(
+            serializers.PatientProfileSerializer(profile).data,
+            status=status.HTTP_200_OK,
+        )
+
+    @patient_profile.mapping.post
+    def create_patient_profile(self, request):
+        if PatientProfile.objects.filter(user=request.user).exists():
             return Response(
-                serializers.PatientProfileSerializer(profile).data,
-                status=status.HTTP_200_OK,
+                {"err": "Đã có hồ sơ rồi"}, status=status.HTTP_400_BAD_REQUEST
             )
+        serializer = serializers.PatientProfileSerializer(
+            data=request.data, context={"request": request}
+        )
+        serializer.is_valid(raise_exception=True)
+        serializer.save(user=request.user)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
 
-        if request.method == "POST":
-            if PatientProfile.objects.filter(user=request.user).exists():
-                return Response(
-                    {"err": "Đã có hồ sơ rồi"}, status=status.HTTP_400_BAD_REQUEST
-                )
-            serializer = serializers.PatientProfileSerializer(
-                data=request.data, context={"request": request}
-            )
-            serializer.is_valid(raise_exception=True)
-            serializer.save(user=request.user)
-            return Response(serializer.data, status=status.HTTP_201_CREATED)
-
+    @patient_profile.mapping.patch
+    def update_patient_profile(self, request):
         profile = get_object_or_404(
             PatientProfile.objects.select_related("user"), user=request.user
         )
@@ -490,7 +507,7 @@ class UserViewSet(
         serializer = serializers.FCMDeviceSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         token = serializer.validated_data["token"]
-        device_type = serializer.validated_data["device_type"]
+        device_type = serializer.validated_data.get("device_type")
 
         FCMDevice.objects.update_or_create(
             token=token,
@@ -572,12 +589,20 @@ class PaymentViewSet(viewsets.GenericViewSet):
 
         if res is None:
             return Response(
-                "Không cần thanh toán",
+                {
+                    "status": Payment.PaymentStatus.PAID,
+                    "requires_payment": False,
+                    "amount": 0,
+                    "message": "Không cần thanh toán",
+                },
                 status=status.HTTP_200_OK,
             )
 
         return Response(
             {
+                "status": payment.status,
+                "requires_payment": True,
+                "amount": int(payment.total_amount),
                 "order_url": res["order_url"],
                 "zp_trans_token": res["zp_trans_token"],
                 "app_trans_id": res["app_trans_id"],
@@ -604,7 +629,7 @@ class PaymentViewSet(viewsets.GenericViewSet):
             serializer.save()
             res["return_code"] = 1
             res["return_message"] = "Thanh toán thành công"
-        except ValidationError:
+        except ValidationError, DomainError:
             res["return_code"] = -1
             res["return_message"] = "Dữ liệu thanh toán không hợp lệ"
         except Exception:
@@ -612,6 +637,105 @@ class PaymentViewSet(viewsets.GenericViewSet):
             res["return_code"] = 0
             res["return_message"] = "Có lỗi khi thanh toán"
         return Response(res, status=status.HTTP_200_OK)
+
+
+class ReportViewSet(viewsets.ViewSet):
+    permission_classes = [perms.IsAdmin]
+    throttle_scope = "report"
+    serializer_class = None
+
+    @staticmethod
+    def _parse_positive_int(
+        raw: str | None, field_name: str, default: int, max_val: int = 100
+    ) -> int:
+        if raw is None or raw == "":
+            return default
+        try:
+            val = int(raw)
+        except ValueError as exc:
+            raise BusinessRuleError(
+                f"Tham số {field_name} phải là số nguyên dương"
+            ) from exc
+        if val < 1 or val > max_val:
+            raise BusinessRuleError(
+                f"Tham số {field_name} phải nằm trong khoảng 1..{max_val}"
+            )
+        return val
+
+    @staticmethod
+    def _date_range(request):
+        return report_service.parse_date_range(
+            request.query_params.get("from_date"),
+            request.query_params.get("to_date"),
+        )
+
+    @action(methods=["get"], url_path="overview", detail=False)
+    def overview(self, request):
+        from_date, to_date = self._date_range(request)
+        data = report_service.get_overview_report(from_date=from_date, to_date=to_date)
+        return Response(data, status=status.HTTP_200_OK)
+
+    @action(methods=["get"], url_path="revenue", detail=False)
+    def revenue(self, request):
+        from_date, to_date = self._date_range(request)
+        granularity = request.query_params.get("granularity", "month")
+        data = report_service.get_revenue_report(
+            from_date=from_date,
+            to_date=to_date,
+            granularity=granularity,
+        )
+        return Response(data, status=status.HTTP_200_OK)
+
+    @action(methods=["get"], url_path="patients", detail=False)
+    def patients(self, request):
+        from_date, to_date = self._date_range(request)
+        data = report_service.get_patient_demographics_report(
+            from_date=from_date, to_date=to_date
+        )
+        return Response(data, status=status.HTTP_200_OK)
+
+    @action(methods=["get"], url_path="clinical", detail=False)
+    def clinical(self, request):
+        from_date, to_date = self._date_range(request)
+        limit = self._parse_positive_int(request.query_params.get("limit"), "limit", 10)
+        data = report_service.get_clinical_report(
+            from_date=from_date, to_date=to_date, limit=limit
+        )
+        return Response(data, status=status.HTTP_200_OK)
+
+    @action(methods=["get"], url_path="doctors", detail=False)
+    def doctors(self, request):
+        from_date, to_date = self._date_range(request)
+        limit = self._parse_positive_int(request.query_params.get("limit"), "limit", 10)
+        data = report_service.get_doctor_performance_report(
+            from_date=from_date, to_date=to_date, limit=limit
+        )
+        return Response(data, status=status.HTTP_200_OK)
+
+    @action(methods=["get"], url_path="pharmacy", detail=False)
+    def pharmacy(self, request):
+        from_date, to_date = self._date_range(request)
+        limit = self._parse_positive_int(request.query_params.get("limit"), "limit", 10)
+        low_stock_threshold = self._parse_positive_int(
+            request.query_params.get("low_stock_threshold"),
+            "low_stock_threshold",
+            20,
+            max_val=10000,
+        )
+        expiring_days = self._parse_positive_int(
+            request.query_params.get("expiring_days"),
+            "expiring_days",
+            15,
+            max_val=365,
+        )
+        data = report_service.get_pharmacy_report(
+            from_date=from_date,
+            to_date=to_date,
+            low_stock_threshold=low_stock_threshold,
+            expiring_days=expiring_days,
+            limit=limit,
+        )
+        return Response(data, status=status.HTTP_200_OK)
 
 
 class StreamViewSet(viewsets.ViewSet):

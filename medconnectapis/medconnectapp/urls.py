@@ -25,6 +25,7 @@ router.register(
 )
 router.register("doctors", views.DoctorViewSet, "doctor")
 router.register("payments", views.PaymentViewSet, "payment")
+router.register("reports", views.ReportViewSet, basename="report")
 router.register("stream", views.StreamViewSet, basename="stream")
 
 urlpatterns = [
