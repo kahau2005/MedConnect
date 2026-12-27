@@ -1,5 +1,9 @@
 export const PAGE_SIZE = 8;
-export const INITIAL_LIST_STATE = { appointments: [], loading: false, refreshing: false };
+export const INITIAL_LIST_STATE = {
+  appointments: [],
+  loading: false,
+  refreshing: false,
+};
 export const INITIAL_DETAIL_STATE = {
   detailModalVisible: false,
   selectedAppointment: null,
@@ -27,14 +31,19 @@ export const buildAppointmentsUrl = (
   { offset = 0, kw = "", activeFilter = "ALL", selectedDate = null } = {},
 ) => {
   const status = activeFilter === "ALL" ? "" : activeFilter;
-  const date = selectedDate ? `&start__date=${encodeURIComponent(selectedDate)}` : "";
+  const date = selectedDate
+    ? `&start__date=${encodeURIComponent(selectedDate)}`
+    : "";
   return `${base}?offset=${offset}&search=${encodeURIComponent(kw)}&status=${encodeURIComponent(status)}${date}`;
 };
 
 export const computeNextOffset = (requestOffset, nextUrl) => {
-  const match = typeof nextUrl === "string" ? nextUrl.match(/[?&]offset=(\d+)/) : null;
+  const match =
+    typeof nextUrl === "string" ? nextUrl.match(/[?&]offset=(\d+)/) : null;
   const parsed = match ? Number.parseInt(match[1], 10) : NaN;
-  return Number.isFinite(parsed) && parsed > requestOffset ? parsed : requestOffset + PAGE_SIZE;
+  return Number.isFinite(parsed) && parsed > requestOffset
+    ? parsed
+    : requestOffset + PAGE_SIZE;
 };
 
 export const mergeUniqueAppointments = (existing = [], incoming = []) => {
@@ -66,10 +75,15 @@ export const createAppointmentTabRunner = ({
 }) => {
   let alive = true;
   let inFlightList = false;
-  let listSeq = 0, detailSeq = 0, nextOffset = 0;
+  let inFlightChat = false;
+  let listSeq = 0,
+    detailSeq = 0,
+    nextOffset = 0;
   let loadedQueryKey = null;
   let committedQuery = { kw: "", activeFilter: "ALL", selectedDate: null };
-  let searchTimer = null, listAbort = null, detailAbort = null;
+  let searchTimer = null,
+    listAbort = null,
+    detailAbort = null;
 
   const clearSearchTimer = () => {
     if (searchTimer !== null) {
@@ -94,7 +108,11 @@ export const createAppointmentTabRunner = ({
     }
   };
 
-  const loadAppointments = async ({ mode = "replace", query, resetList = false } = {}) => {
+  const loadAppointments = async ({
+    mode = "replace",
+    query,
+    resetList = false,
+  } = {}) => {
     const token = getToken?.();
     if (!alive || !token) return false;
 
@@ -105,12 +123,18 @@ export const createAppointmentTabRunner = ({
       committedQuery = query ?? getQuery?.() ?? committedQuery;
     }
 
-    const effectiveQuery = isAppend ? (query ?? committedQuery) : committedQuery;
+    const effectiveQuery = isAppend
+      ? (query ?? committedQuery)
+      : committedQuery;
     const queryKey = buildAppointmentsUrl("", { ...effectiveQuery, offset: 0 });
     const shouldReset =
-      resetList || (!isAppend && loadedQueryKey !== null && queryKey !== loadedQueryKey);
+      resetList ||
+      (!isAppend && loadedQueryKey !== null && queryKey !== loadedQueryKey);
 
-    if (isAppend && (inFlightList || nextOffset <= 0 || queryKey !== loadedQueryKey)) {
+    if (
+      isAppend &&
+      (inFlightList || nextOffset <= 0 || queryKey !== loadedQueryKey)
+    ) {
       return false;
     }
 
@@ -125,11 +149,18 @@ export const createAppointmentTabRunner = ({
     listAbort = ac;
     onListPatch({
       loading: !isRefresh,
-      ...(isRefresh ? { refreshing: true } : !isAppend ? { refreshing: false } : null),
+      ...(isRefresh
+        ? { refreshing: true }
+        : !isAppend
+          ? { refreshing: false }
+          : null),
       ...(shouldReset ? { appointments: [] } : null),
     });
 
-    const url = buildAppointmentsUrl(endpoints.appointment, { ...effectiveQuery, offset: requestOffset });
+    const url = buildAppointmentsUrl(endpoints.appointment, {
+      ...effectiveQuery,
+      offset: requestOffset,
+    });
     try {
       const res = await getWithAbort(token, url, ac);
       if (!alive || reqSeq !== listSeq) return false;
@@ -175,10 +206,19 @@ export const createAppointmentTabRunner = ({
     const reqSeq = ++detailSeq;
     const ac = createAbort();
     detailAbort = ac;
-    onDetailPatch({ selectedAppointment: item, detailData: null, detailModalVisible: true, loadingDetail: true });
+    onDetailPatch({
+      selectedAppointment: item,
+      detailData: null,
+      detailModalVisible: true,
+      loadingDetail: true,
+    });
 
     try {
-      const res = await getWithAbort(token, endpoints.appointmentDetails(item.id), ac);
+      const res = await getWithAbort(
+        token,
+        endpoints.appointmentDetails(item.id),
+        ac,
+      );
       if (!alive || reqSeq !== detailSeq) return false;
       detailAbort = null;
       onDetailPatch({ detailData: res?.data ?? null, loadingDetail: false });
@@ -194,20 +234,32 @@ export const createAppointmentTabRunner = ({
 
   const cancelAppointment = (id) =>
     runSessionAction(async (token) => {
-      await createAuthApi(token).patch(endpoints.update_appointment(id), { status: "CANCELED" });
+      await createAuthApi(token).patch(endpoints.update_appointment(id), {
+        status: "CANCELED",
+      });
       if (!alive) return false;
       onAlert?.("Thành công!", "Hủy lịch khám thành công!");
       await loadAppointments({ mode: "refresh" });
       return true;
     });
 
-  const goToChat = (id, status) =>
-    runSessionAction(async (token) => {
+  const goToChat = (id, status) => {
+    if (inFlightChat) return Promise.resolve(false);
+    inFlightChat = true;
+    return runSessionAction(async (token) => {
       const res = await createAuthApi(token).post(endpoints.chat_room(id));
       if (!alive || (res?.status !== 201 && res?.status !== 200)) return false;
-      onNavigate?.("ChatStream", { appointmentId: id, status });
+      const streamChannelId = res?.data?.stream_channel_id ?? null;
+      onNavigate?.("ChatStream", {
+        appointmentId: id,
+        status,
+        ...(streamChannelId ? { stream_channel_id: streamChannelId } : null),
+      });
       return true;
+    }).finally(() => {
+      inFlightChat = false;
     });
+  };
 
   const scheduleSearch = (draftKw) => {
     if (!alive) return;
@@ -220,13 +272,16 @@ export const createAppointmentTabRunner = ({
   };
 
   return {
-    activate: () => { alive = true; },
+    activate: () => {
+      alive = true;
+    },
     dispose: () => {
       alive = false;
       clearSearchTimer();
       listSeq += 1;
       detailSeq += 1;
       inFlightList = false;
+      inFlightChat = false;
       nextOffset = 0;
       loadedQueryKey = null;
       listAbort?.abort();

@@ -1,5 +1,5 @@
-import React, { useEffect, useState, useContext } from "react";
-import { View, StyleSheet, ActivityIndicator, Text, Alert } from "react-native";
+import React, { useEffect, useState, useContext, useRef } from "react";
+import { View, ActivityIndicator, Text, Alert } from "react-native";
 import { useNavigation, useRoute } from "@react-navigation/native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -11,8 +11,9 @@ import {
 } from "@stream-io/video-react-native-sdk";
 
 import { UserContext } from "../../contexts/UserContext";
-import Apis, { authApis, endpoint, STREAM_API } from "../../configs/Apis";
+import { authApis, endpoint, STREAM_API } from "../../configs/Apis";
 import Style from "./Style";
+import { createCallStreamController } from "./callStreamLogic";
 
 export default function CallStream() {
   const nav = useNavigation();
@@ -23,56 +24,42 @@ export default function CallStream() {
   const [user] = useContext(UserContext);
   const [videoClient, setVideoClient] = useState(null);
   const [call, setCall] = useState(null);
+  const controllerRef = useRef(null);
 
   useEffect(() => {
-    let isMounted = true;
-    let client;
-    let currentCall;
+    if (!user?.access_token || !callId) return undefined;
 
-    const initVideoCall = async () => {
-      try {
-        const res = await authApis(user.access_token).get(endpoint.streamToken);
-        const { stream_token, user_id, full_name } = res.data;
+    const controller = createCallStreamController({
+      token: user.access_token,
+      callId,
+      initialCameraOn,
+      apiKey: STREAM_API,
+      fetchStreamToken: (token, signal) =>
+        authApis(token).get(
+          endpoint.streamToken,
+          signal ? { signal } : undefined,
+        ),
+      createVideoClient: (cfg) => new StreamVideoClient(cfg),
+      onReady: (nextClient, nextCall) => {
+        setVideoClient(nextClient);
+        setCall(nextCall);
+      },
+      onAlert: (title, message) => Alert.alert(title, message),
+      onGoBack: () => nav.goBack(),
+    });
 
-        const streamUser = { id: String(user_id), name: full_name };
-        client = new StreamVideoClient({
-          apiKey: STREAM_API,
-          user: streamUser,
-          token: stream_token,
-        });
-
-        currentCall = client.call("default", callId);
-
-        await currentCall.join({ create: true });
-
-        if (initialCameraOn) {
-          await currentCall.camera.enable();
-        } else {
-          await currentCall.camera.disable();
-        }
-
-        if (isMounted) {
-          setVideoClient(client);
-          setCall(currentCall);
-        }
-      } catch (error) {
-        const errData = error?.response?.data?.err;
-        const errorMessage = Array.isArray(errData)
-          ? errData[0]
-          : errData || "Không xác định!";
-        Alert.alert("Lỗi", errorMessage);
-        nav.goBack();
-      }
-    };
-
-    if (user && callId) initVideoCall();
+    controllerRef.current = controller;
+    controller.start();
 
     return () => {
-      isMounted = false;
-      if (currentCall) currentCall.leave().catch(console.log);
-      if (client) client.disconnectUser().catch(console.log);
+      controller.dispose();
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+      }
+      setVideoClient(null);
+      setCall(null);
     };
-  }, [user, callId]);
+  }, [user?.access_token, callId, initialCameraOn, nav]);
 
   if (!videoClient || !call) {
     return (
@@ -89,9 +76,8 @@ export default function CallStream() {
         <StreamCall call={call}>
           <View style={Style.callWrapper}>
             <CallContent
-              onHangupCallHandler={() => {
-                call.leave();
-                nav.goBack();
+              onHangupCallHandler={(error) => {
+                controllerRef.current?.hangup(error);
               }}
             />
           </View>

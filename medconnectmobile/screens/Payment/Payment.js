@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -9,11 +9,13 @@ import {
   Alert,
   NativeModules,
 } from "react-native";
+import { Button } from "react-native-paper";
 import { Feather, MaterialCommunityIcons } from "@expo/vector-icons";
 import Style from "./Style";
 import { authApis, endpoint } from "../../configs/Apis";
 import { UserContext } from "../../contexts/UserContext";
-import { useRoute } from "@react-navigation/native";
+import { useNavigation, useRoute } from "@react-navigation/native";
+import { createPaymentController, INITIAL_PAYMENT_STATE } from "./paymentLogic";
 
 const { ZaloPayModule } = NativeModules;
 
@@ -81,83 +83,143 @@ const SectionCard = ({ title, icon, badge, badgeStyle, items, isService }) => (
   </View>
 );
 
+const StatusView = ({
+  icon,
+  bg,
+  color,
+  loading,
+  title,
+  sub,
+  retryLabel = "Thử lại",
+  onRetry,
+  onBack,
+}) => (
+  <SafeAreaView
+    style={[
+      Style.container,
+      { justifyContent: "center", alignItems: "center", paddingHorizontal: 24 },
+    ]}
+  >
+    <View style={[Style.statusCircle, { backgroundColor: bg }]}>
+      {loading ? (
+        <ActivityIndicator size="small" color={color} />
+      ) : (
+        <Feather name={icon} size={28} color={color} />
+      )}
+    </View>
+    <Text style={[Style.headerTitle, { textAlign: "center", marginBottom: 8 }]}>
+      {title}
+    </Text>
+    <Text style={[Style.heroLabel, { textAlign: "center", marginBottom: 20 }]}>
+      {sub}
+    </Text>
+    <View style={{ flexDirection: "row", gap: 12 }}>
+      {onRetry ? (
+        <Button mode="contained" buttonColor="#0068FF" onPress={onRetry}>
+          {retryLabel}
+        </Button>
+      ) : null}
+      <Button mode="outlined" onPress={onBack}>
+        Quay lại
+      </Button>
+    </View>
+  </SafeAreaView>
+);
+
+const getStatusProps = (state, retryLoad, recheck) => {
+  if (state.phase === "blocked") {
+    const s = state.appointmentStatus === "SCHEDULED";
+    const c = state.appointmentStatus === "CANCELED";
+    return {
+      icon: c ? "x-circle" : "clock",
+      bg: c ? "#FEE2E2" : "#FEF3C7",
+      color: c ? "#DC2626" : "#D97706",
+      title: s
+        ? "Buổi khám chưa bắt đầu"
+        : c
+          ? "Lịch khám đã bị hủy"
+          : "Chưa thể thanh toán",
+      sub: s
+        ? "Bác sĩ cần bắt đầu buổi khám trước khi bạn thanh toán."
+        : c
+          ? "Lịch khám đã bị hủy nên không thể thanh toán."
+          : "Lịch khám hiện không ở trạng thái đang khám.",
+      onRetry: c ? null : retryLoad,
+    };
+  }
+  if (state.paymentData) return null;
+  const map = {
+    confirming: {
+      bg: "#DBEAFE",
+      color: "#1D4ED8",
+      loading: true,
+      title: "Đang xác nhận thanh toán",
+      sub: `Đang đối chiếu với máy chủ (${state.pollAttempt}/${state.maxPollAttempts})...`,
+    },
+    confirm_timeout: {
+      icon: "alert-circle",
+      bg: "#FEF3C7",
+      color: "#D97706",
+      title: "Chưa nhận được xác nhận",
+      sub: state.errorMessage || "Máy chủ chưa xác nhận giao dịch.",
+      retryLabel: "Kiểm tra lại",
+      onRetry: recheck,
+    },
+    completed: {
+      icon: "check-circle",
+      bg: "#D1FAE5",
+      color: "#059669",
+      title: "Lịch khám đã hoàn tất",
+      sub: "Giao dịch thanh toán đã được máy chủ xác nhận.",
+    },
+  };
+  return (
+    map[state.phase] || {
+      icon: "alert-circle",
+      bg: "#FEE2E2",
+      color: "#DC2626",
+      title: "Không thể tải thông tin thanh toán",
+      sub: state.errorMessage || "Vui lòng thử tải lại thông tin thanh toán.",
+      onRetry: retryLoad,
+    }
+  );
+};
+
 const Payment = () => {
+  const nav = useNavigation();
   const route = useRoute();
   const appointmentId = route.params?.appointmentId;
   const [user] = useContext(UserContext);
 
-  const [paymentData, setPaymentData] = useState(null);
-  const [loadingData, setLoadingData] = useState(true);
-  const [loadingPay, setLoadingPay] = useState(false);
-  const [paymentStatus, setPaymentStatus] = useState("PENDING");
-
-  const loadPaymentData = async () => {
-    try {
-      setLoadingData(true);
-      const res = await authApis(user.access_token).post(
-        endpoint.checkout(appointmentId),
-      );
-      setPaymentData(res.data);
-      if (res.data?.status === "PAID") {
-        setPaymentStatus("COMPLETED");
-      }
-    } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
-    } finally {
-      setLoadingData(false);
-    }
-  };
+  const [state, setState] = useState(INITIAL_PAYMENT_STATE);
+  const controllerRef = useRef(null);
 
   useEffect(() => {
-    if (user) loadPaymentData();
-  }, [appointmentId]);
+    if (!user?.access_token || !appointmentId) return undefined;
 
-  const handlePay = async () => {
-    setLoadingPay(true);
-    try {
-      const res = await authApis(user.access_token).post(
-        endpoint.zalopay(paymentData.id),
-      );
+    const controller = createPaymentController({
+      token: user.access_token,
+      appointmentId,
+      endpoints: endpoint,
+      createAuthApi: authApis,
+      payOrder: (zpToken) => ZaloPayModule.payOrder(zpToken),
+      onStateChange: (next) => setState(next),
+      onAlert: (title, message) => Alert.alert(title, message),
+    });
 
-      if (res.data?.requires_payment === false || res.data?.status === "PAID") {
-        Alert.alert("Thành công", "Lịch khám đã được xác nhận hoàn tất!");
-        setPaymentStatus("COMPLETED");
-        return;
+    controllerRef.current = controller;
+    controller.loadInitial();
+
+    return () => {
+      controller.dispose();
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
       }
+      setState(INITIAL_PAYMENT_STATE);
+    };
+  }, [user?.access_token, appointmentId]);
 
-      const zpTransToken = res.data?.zp_trans_token;
-
-      if (!zpTransToken) {
-        Alert.alert("Lỗi", "Không lấy được token thanh toán từ máy chủ.");
-        return;
-      }
-
-      const result = await ZaloPayModule.payOrder(zpTransToken);
-
-      if (result === "SUCCESS") {
-        Alert.alert("Thành công", "Thanh toán ZaloPay thành công!");
-        setPaymentStatus("COMPLETED");
-      }
-    } catch (error) {
-      if (error.code === "CANCELED") {
-        Alert.alert("Thông báo", "Bạn đã huỷ quá trình thanh toán.");
-      } else {
-        const errData = error?.response?.data?.err;
-        const errorMessage = Array.isArray(errData)
-          ? errData[0]
-          : errData || "Không xác định!";
-        Alert.alert("Lỗi", errorMessage);
-      }
-    } finally {
-      setLoadingPay(false);
-    }
-  };
-
-  if (loadingData) {
+  if (state.phase === "loading") {
     return (
       <SafeAreaView
         style={[
@@ -173,10 +235,22 @@ const Payment = () => {
     );
   }
 
-  if (!paymentData) return null;
+  const retryLoad = () => controllerRef.current?.loadInitial();
+  const recheck = () => controllerRef.current?.recheckStatus();
+  const goBack = () => nav.goBack();
 
-  const services = paymentData.items.filter((i) => i.type === "SERVICE");
-  const medicines = paymentData.items.filter((i) => i.type === "MEDICINE");
+  const statusProps = getStatusProps(state, retryLoad, recheck);
+  if (statusProps) return <StatusView {...statusProps} onBack={goBack} />;
+
+  const paymentData = state.paymentData;
+
+  const isCompleted = state.phase === "completed";
+  const isConfirming = state.phase === "confirming";
+  const isConfirmTimeout = state.phase === "confirm_timeout";
+
+  const items = Array.isArray(paymentData.items) ? paymentData.items : [];
+  const services = items.filter((i) => i.type === "SERVICE");
+  const medicines = items.filter((i) => i.type === "MEDICINE");
   const sumService = services.reduce(
     (a, i) => a + i.unit_price * i.quantity,
     0,
@@ -187,49 +261,77 @@ const Payment = () => {
   );
   const total = parseFloat(paymentData.total_amount);
 
+  const [circleBg, iconColor, pillTextColor, heroIcon, pillIcon, statusLabel] =
+    isCompleted
+      ? [
+          "#D1FAE5",
+          "#059669",
+          "#065F46",
+          "check-circle",
+          "check",
+          "Thanh toán thành công",
+        ]
+      : isConfirming
+        ? [
+            "#DBEAFE",
+            "#1D4ED8",
+            "#1E40AF",
+            "clock",
+            "clock",
+            `Đang xác nhận với máy chủ (${state.pollAttempt}/${state.maxPollAttempts})...`,
+          ]
+        : isConfirmTimeout
+          ? [
+              "#FEF3C7",
+              "#D97706",
+              "#92400E",
+              "alert-circle",
+              "alert-circle",
+              "Chưa nhận được xác nhận từ máy chủ",
+            ]
+          : [
+              "#FEF3C7",
+              "#D97706",
+              "#92400E",
+              "clock",
+              "clock",
+              "Chờ thanh toán",
+            ];
+
   return (
     <SafeAreaView style={Style.container}>
       <ScrollView showsVerticalScrollIndicator={false}>
         <View style={Style.hero}>
-          <View
-            style={[
-              Style.statusCircle,
-              paymentStatus === "COMPLETED" && { backgroundColor: "#D1FAE5" },
-            ]}
-          >
-            <Feather
-              name={paymentStatus === "COMPLETED" ? "check-circle" : "clock"}
-              size={28}
-              color={paymentStatus === "COMPLETED" ? "#059669" : "#D97706"}
-            />
+          <View style={[Style.statusCircle, { backgroundColor: circleBg }]}>
+            {isConfirming ? (
+              <ActivityIndicator size="small" color="#1D4ED8" />
+            ) : (
+              <Feather name={heroIcon} size={28} color={iconColor} />
+            )}
           </View>
 
           <Text style={Style.heroLabel}>Tổng thanh toán</Text>
           <Text style={Style.heroAmount}>{fmt(total)}</Text>
 
-          <View
-            style={[
-              Style.statusPill,
-              paymentStatus === "COMPLETED" && { backgroundColor: "#D1FAE5" },
-            ]}
-          >
+          <View style={[Style.statusPill, { backgroundColor: circleBg }]}>
             <Feather
-              name={paymentStatus === "COMPLETED" ? "check" : "clock"}
+              name={pillIcon}
               size={12}
-              color={paymentStatus === "COMPLETED" ? "#065F46" : "#92400E"}
+              color={pillTextColor}
               style={{ marginRight: 4 }}
             />
-            <Text
-              style={[
-                Style.statusText,
-                paymentStatus === "COMPLETED" && { color: "#065F46" },
-              ]}
-            >
-              {paymentStatus === "COMPLETED"
-                ? "Thanh toán thành công"
-                : "Chờ thanh toán"}
+            <Text style={[Style.statusText, { color: pillTextColor }]}>
+              {statusLabel}
             </Text>
           </View>
+
+          {isConfirmTimeout && state.errorMessage ? (
+            <Text
+              style={[Style.heroLabel, { marginTop: 10, color: "#92400E" }]}
+            >
+              {state.errorMessage}
+            </Text>
+          ) : null}
 
           <View style={Style.metaRow}>
             <View style={Style.metaCard}>
@@ -295,24 +397,24 @@ const Payment = () => {
         <View style={{ height: 100 }} />
       </ScrollView>
 
-      {paymentStatus !== "COMPLETED" && (
+      {state.phase === "ready" ? (
         <View style={Style.bottomContainer}>
           <TouchableOpacity
-            style={[Style.zaloPayButton, loadingPay && { opacity: 0.7 }]}
-            onPress={handlePay}
-            disabled={loadingPay}
+            style={[Style.zaloPayButton, state.loadingPay && { opacity: 0.7 }]}
+            onPress={() => controllerRef.current?.pay()}
+            disabled={state.loadingPay}
             activeOpacity={0.85}
           >
             <View style={Style.zaloLeft}>
               <View style={Style.zaloLogo}>
-                {loadingPay ? (
+                {state.loadingPay ? (
                   <ActivityIndicator size="small" color="#0068FF" />
                 ) : (
                   <Text style={Style.zaloLogoText}>Z</Text>
                 )}
               </View>
               <Text style={Style.zaloText}>
-                {loadingPay
+                {state.loadingPay
                   ? "Đang xử lý..."
                   : total === 0
                     ? "Xác nhận hoàn tất"
@@ -322,7 +424,33 @@ const Payment = () => {
             <Text style={Style.zaloAmount}>{fmt(total)}</Text>
           </TouchableOpacity>
         </View>
-      )}
+      ) : null}
+
+      {isConfirming ? (
+        <View style={Style.bottomContainer}>
+          <Button mode="contained-tonal" loading disabled>
+            Đang xác nhận thanh toán...
+          </Button>
+        </View>
+      ) : null}
+
+      {isConfirmTimeout ? (
+        <View
+          style={[Style.bottomContainer, { flexDirection: "row", gap: 10 }]}
+        >
+          <Button
+            mode="contained"
+            buttonColor="#0068FF"
+            style={{ flex: 1 }}
+            onPress={recheck}
+          >
+            Kiểm tra lại
+          </Button>
+          <Button mode="outlined" onPress={goBack}>
+            Quay lại
+          </Button>
+        </View>
+      ) : null}
     </SafeAreaView>
   );
 };
