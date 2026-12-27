@@ -1,12 +1,12 @@
-import React, { useContext, useState, useEffect } from "react";
+import React, { useContext, useState, useEffect, useRef } from "react";
 import {
   View,
   Text,
   ActivityIndicator,
-  Alert,
   Platform,
   KeyboardAvoidingView,
 } from "react-native";
+import { Button } from "react-native-paper";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useNavigation, useRoute } from "@react-navigation/native";
 
@@ -24,46 +24,29 @@ import MedicineInputModal from "../../components/ChatStream/MedicineInputModal";
 import ServiceModal from "../../components/ChatStream/ServiceModal";
 import ResultModal from "../../components/ChatStream/ResultModal";
 import DiagnosisModal from "../../components/ChatStream/DiagnosisModal";
-
-const chatClient = StreamChat.getInstance(STREAM_API);
+import {
+  createChatStreamController,
+  INITIAL_CHAT_STATE,
+} from "./chatStreamLogic";
 
 const ChatStream = () => {
   const nav = useNavigation();
   const route = useRoute();
   const appointmentId = route.params?.appointmentId;
   const status = route.params?.status || "SCHEDULED";
+  const streamChannelId =
+    route.params?.stream_channel_id ?? route.params?.streamChannelId ?? null;
   const [user] = useContext(UserContext);
 
   const [actionMenuVisible, setActionMenuVisible] = useState(false);
   const [activeModal, setActiveModal] = useState(null);
   const [loadingAction, setLoadingAction] = useState(false);
 
-  const [channel, setChannel] = useState(null);
-  const [clientReady, setClientReady] = useState(false);
+  const [chatState, setChatState] = useState(INITIAL_CHAT_STATE);
+  const controllerRef = useRef(null);
 
   const [selectedPrescription, setSelectedPrescription] = useState(null);
   const [selectedMedForInput, setSelectedMedForInput] = useState(null);
-
-  const handleUpdateAppointmentStatus = async () => {
-    try {
-      await authApis(user.access_token).patch(
-        `${endpoint.appointment}${appointmentId}/`,
-        { status: "PENDING" },
-      );
-    } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
-    }
-  };
-
-  useEffect(() => {
-    if (user && user.role === "DOCTOR" && status !== "PENDING") {
-      handleUpdateAppointmentStatus();
-    }
-  }, [user]);
 
   const callRoomId = `call_${appointmentId}`;
   const handleAudioCall = () =>
@@ -75,43 +58,69 @@ const ChatStream = () => {
     nav.navigate("Payment", { appointmentId: appointmentId });
   };
 
-  const setupStream = async () => {
-    try {
-      const roomRes = await authApis(user.access_token).post(
-        `${endpoint.appointment}${appointmentId}/chat-rooms/`,
-      );
-      const res = await authApis(user.access_token).get(endpoint.streamToken);
-      const { stream_token, user_id, full_name } = res.data;
-
-      if (chatClient.userID) await chatClient.disconnectUser();
-      await chatClient.connectUser(
-        { id: String(user_id), name: full_name || `User ${user_id}` },
-        stream_token,
-      );
-      const channelId = roomRes.data.stream_channel_id;
-      const currentChannel = chatClient.channel("messaging", channelId);
-      await currentChannel.watch();
-
-      setChannel(currentChannel);
-      setClientReady(true);
-    } catch (error) {
-      if (error.response) console.error("ERROR_DATA:", error.response.data);
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
-    }
-  };
-
   useEffect(() => {
-    if (user) setupStream();
-    return () => {
-      if (chatClient?.userID) chatClient.disconnectUser().catch(console.error);
-    };
-  }, [user, appointmentId]);
+    if (!user?.access_token || !appointmentId) return undefined;
 
-  if (!clientReady || !channel) {
+    const controller = createChatStreamController({
+      user,
+      appointmentId,
+      initialStatus: status,
+      initialChannelId: streamChannelId,
+      endpoints: endpoint,
+      createAuthApi: authApis,
+      createChatClient: () => new StreamChat(STREAM_API),
+      onStateChange: (next) => setChatState(next),
+    });
+
+    controllerRef.current = controller;
+    controller.connect();
+
+    return () => {
+      controller.dispose();
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+      }
+      setChatState(INITIAL_CHAT_STATE);
+    };
+  }, [user?.access_token, user?.role, appointmentId, status, streamChannelId]);
+
+  if (chatState.phase === "error") {
+    return (
+      <View
+        style={{
+          flex: 1,
+          justifyContent: "center",
+          alignItems: "center",
+          backgroundColor: "#fff",
+          paddingHorizontal: 24,
+          gap: 10,
+        }}
+      >
+        <Text style={{ fontSize: 16, fontWeight: "600", color: "#111827" }}>
+          {chatState.errorSource === "patch"
+            ? "Không thể bắt đầu buổi khám"
+            : "Không thể kết nối phòng khám"}
+        </Text>
+        <Text style={{ color: "#6B7280", textAlign: "center" }}>
+          {chatState.errorMessage || "Không xác định!"}
+        </Text>
+        <View style={{ flexDirection: "row", gap: 12, marginTop: 8 }}>
+          <Button
+            mode="contained"
+            buttonColor="#0066FF"
+            onPress={() => controllerRef.current?.retry()}
+          >
+            Thử lại
+          </Button>
+          <Button mode="outlined" onPress={() => nav.goBack()}>
+            Thoát
+          </Button>
+        </View>
+      </View>
+    );
+  }
+
+  if (chatState.phase !== "ready" || !chatState.channel || !chatState.client) {
     return (
       <View
         style={{
@@ -128,6 +137,8 @@ const ChatStream = () => {
       </View>
     );
   }
+
+  const { channel, client: chatClient } = chatState;
 
   return (
     <SafeAreaView
