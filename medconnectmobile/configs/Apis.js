@@ -31,11 +31,11 @@ export const endpoint = {
 };
 
 export const STREAM_API = process.env.EXPO_PUBLIC_STREAM_API_KEY;
+export const BASE_URL = process.env.EXPO_PUBLIC_API_URL;
 
 export const authApis = (token) => {
   return axios.create({
-    baseURL:
-      "https://medconnect-aca.icydesert-d50d1a9e.southeastasia.azurecontainerapps.io/",
+    baseURL: BASE_URL,
     headers: {
       Authorization: `Bearer ${token}`,
     },
@@ -43,6 +43,5 @@ export const authApis = (token) => {
 };
 
 export default axios.create({
-  baseURL:
-    "https://medconnect-aca.icydesert-d50d1a9e.southeastasia.azurecontainerapps.io/",
+  baseURL: BASE_URL,
 });
