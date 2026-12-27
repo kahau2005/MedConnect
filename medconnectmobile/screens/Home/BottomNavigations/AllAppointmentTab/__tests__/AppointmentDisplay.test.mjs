@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
+  formatCurrencyVnd,
   formatServiceTestResult,
   getAppointmentCounterpartDisplay,
+  getInstructionLabel,
   getResultTypeLabel,
+  getStatusConfig,
 } from "../appointmentDisplay.js";
 
 describe("#10 Patient test result display formatting", () => {
@@ -185,5 +188,28 @@ describe("#14 Appointment counterpart display for doctor and patient", () => {
       title: "Trần Bình",
       roleLabel: "Bác sĩ",
     });
+  });
+});
+
+describe("Appointment display helpers", () => {
+  test("maps appointment statuses including both canceled spellings and unknown fallback", () => {
+    expect(getStatusConfig("SCHEDULED").label).toBe("Sắp tới");
+    expect(getStatusConfig("PENDING").label).toBe("Đang khám");
+    expect(getStatusConfig("COMPLETED").label).toBe("Hoàn thành");
+    expect(getStatusConfig("CANCELED").label).toBe("Đã hủy");
+    expect(getStatusConfig("CANCELLED").label).toBe("Đã hủy");
+    expect(getStatusConfig("CUSTOM").label).toBe("CUSTOM");
+  });
+
+  test("maps prescription instruction enums with safe fallback", () => {
+    expect(getInstructionLabel("AFTER_MEAL")).toBe("Sau ăn");
+    expect(getInstructionLabel("BEFORE_MEAL")).toBe("Trước ăn");
+    expect(getInstructionLabel("OTHER")).toBe("OTHER");
+    expect(getInstructionLabel(null)).toBe("");
+  });
+
+  test("formats VND currency amounts rounded to nearest integer", () => {
+    expect(formatCurrencyVnd(150000)).toMatch(/150[.,]000đ$/);
+    expect(formatCurrencyVnd(1999.6)).toMatch(/2[.,]000đ$/);
   });
 });

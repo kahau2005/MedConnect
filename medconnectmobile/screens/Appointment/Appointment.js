@@ -30,6 +30,7 @@ import {
   createPatientProfileRunner,
   PROFILE_STATUS,
 } from "../../helpers/PatientProfileState";
+import { extractApiErrorMessage } from "../../helpers/ApiError";
 import { createDoctorListRunner } from "./appointmentBookingLogic";
 import Style from "./Style";
 
@@ -136,11 +137,7 @@ const Appointment = () => {
 
       setSpecHasMore(!!res.data.next);
     } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
+      Alert.alert("Lỗi", extractApiErrorMessage(error));
     } finally {
       isSpecLoadingRef.current = false;
       setSpecLoading(false);
@@ -217,7 +214,6 @@ const Appointment = () => {
         doctor: selectedDoctor.user_id || selectedDoctor.id,
         start: startDateTime,
         reason: symptoms,
-        diagnosis: 2,
       };
       const res = await authApis(user.access_token).post(
         endpoint.appointment,
@@ -229,11 +225,7 @@ const Appointment = () => {
       if (error?.response?.status === 401) {
         return;
       }
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
+      Alert.alert("Lỗi", extractApiErrorMessage(error));
     } finally {
       setLoading(false);
     }

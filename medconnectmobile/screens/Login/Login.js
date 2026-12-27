@@ -18,7 +18,7 @@ import Apis, { authApis, endpoint } from "../../configs/Apis";
 import LoadingModal from "../../components/LoadingModel/LoadingModel";
 import { UserContext } from "../../contexts/UserContext";
 import { requestUserPermission } from "../../configs/FCMService";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { saveUserSession } from "../../configs/SessionStore";
 
 const getLoginErrorMessage = (error) => {
   if (!error?.response) {
@@ -75,7 +75,10 @@ const Login = () => {
         ...currentUser,
         access_token: res.data.access_token,
       };
-      await AsyncStorage.setItem("user", JSON.stringify(userData));
+      const saved = await saveUserSession(userData);
+      if (!saved) {
+        throw new Error("Không thể lưu phiên đăng nhập. Vui lòng thử lại.");
+      }
       dispatch({
         type: "LOGIN",
         payload: userData,

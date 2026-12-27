@@ -16,6 +16,7 @@ import { Feather, MaterialCommunityIcons } from "@expo/vector-icons";
 import { modalStyles as styles } from "./Style";
 import { UserContext } from "../../contexts/UserContext";
 import Apis, { authApis, endpoint } from "../../configs/Apis";
+import { extractApiErrorMessage } from "../../helpers/ApiError";
 
 const ServiceModal = ({ visible, onClose, appointmentId }) => {
   const [user] = useContext(UserContext);
@@ -48,11 +49,7 @@ const ServiceModal = ({ visible, onClose, appointmentId }) => {
       setAssignedServices(resAssigned.data);
       setShowList(resAssigned.data.length === 0);
     } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
+      Alert.alert("Lỗi", extractApiErrorMessage(error));
     } finally {
       setLoading(false);
     }
@@ -85,11 +82,7 @@ const ServiceModal = ({ visible, onClose, appointmentId }) => {
       fetchData();
       setShowList(false);
     } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
+      Alert.alert("Lỗi", extractApiErrorMessage(error));
     } finally {
       setLoading(false);
     }

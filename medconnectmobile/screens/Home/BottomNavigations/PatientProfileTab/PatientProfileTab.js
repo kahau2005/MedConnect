@@ -27,7 +27,7 @@ import {
   INITIAL_PROFILE_FORM,
   PROFILE_STATUS,
 } from "../../../../helpers/PatientProfileState";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { clearUserSession } from "../../../../configs/SessionStore";
 
 const PatientProfileTab = () => {
   const nav = useNavigation();
@@ -588,7 +588,7 @@ const PatientProfileTab = () => {
               style={Style.menuItem}
               onPress={async () => {
                 await unregisterDevice();
-                await AsyncStorage.removeItem("user");
+                await clearUserSession();
                 dispatch({
                   type: "LOGOUT",
                 });
