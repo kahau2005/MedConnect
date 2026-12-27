@@ -26,6 +26,11 @@ import Apis, { authApis, endpoint } from "../../configs/Apis";
 import { UserContext } from "../../contexts/UserContext";
 import LoadingModal from "../../components/LoadingModel/LoadingModel";
 import { formatClinicDateTime } from "../../helpers/DateTime";
+import {
+  createPatientProfileRunner,
+  PROFILE_STATUS,
+} from "../../helpers/PatientProfileState";
+import { createDoctorListRunner } from "./appointmentBookingLogic";
 import Style from "./Style";
 
 const Appointment = () => {
@@ -49,16 +54,64 @@ const Appointment = () => {
 
   const [doctors, setDoctors] = useState([]);
   const [docLoading, setDocLoading] = useState(false);
-  const [docOffset, setDocOffset] = useState(0);
-  const [docHasMore, setDocHasMore] = useState(true);
-  const isDocLoadingRef = useRef(false);
+  const [docHasMore, setDocHasMore] = useState(false);
 
   const [loading, setLoading] = useState(false);
 
   const [user] = useContext(UserContext);
+  const userRef = useRef(user);
+  userRef.current = user;
 
-  const [hasProfile, setHasProfile] = useState(false);
+  const [profileStatus, setProfileStatus] = useState(PROFILE_STATUS.IDLE);
+  const [profileErrorMessage, setProfileErrorMessage] = useState(null);
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showProfileErrorModal, setShowProfileErrorModal] = useState(false);
+
+  const doctorRunnerRef = useRef(null);
+  const profileRunnerRef = useRef(null);
+
+  if (!doctorRunnerRef.current) {
+    doctorRunnerRef.current = createDoctorListRunner({
+      api: Apis,
+      doctorsEndpoint: endpoint.doctors,
+      onAlert: (title, message) => Alert.alert(title, message),
+      onStatePatch: (patch) => {
+        if ("doctors" in patch) setDoctors(patch.doctors);
+        if ("loading" in patch) setDocLoading(patch.loading);
+        if ("hasMore" in patch) setDocHasMore(patch.hasMore);
+      },
+    });
+  }
+
+  if (!profileRunnerRef.current) {
+    profileRunnerRef.current = createPatientProfileRunner({
+      getToken: () => userRef.current?.access_token,
+      createAuthApi: authApis,
+      endpoint: endpoint.patient_profile,
+      onAlert: (title, message) => Alert.alert(title, message),
+      onStatePatch: (patch) => {
+        if ("status" in patch) {
+          setProfileStatus(patch.status);
+          if (patch.status === PROFILE_STATUS.READY) {
+            setShowProfileModal(false);
+            setShowProfileErrorModal(false);
+          } else if (patch.status === PROFILE_STATUS.MISSING) {
+            setShowProfileErrorModal(false);
+            setShowProfileModal(true);
+          } else if (patch.status === PROFILE_STATUS.ERROR) {
+            setShowProfileModal(false);
+            setShowProfileErrorModal(true);
+          } else if (patch.status === PROFILE_STATUS.UNAUTHORIZED) {
+            setShowProfileModal(false);
+            setShowProfileErrorModal(false);
+          }
+        }
+        if ("errorMessage" in patch) {
+          setProfileErrorMessage(patch.errorMessage);
+        }
+      },
+    });
+  }
 
   const loadSpecialty = async (isLoadMore = false) => {
     if (isSpecLoadingRef.current || (!specHasMore && isLoadMore)) return;
@@ -84,7 +137,9 @@ const Appointment = () => {
       setSpecHasMore(!!res.data.next);
     } catch (error) {
       const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData) ? errData[0] : (errData || "Không xác định!");
+      const errorMessage = Array.isArray(errData)
+        ? errData[0]
+        : errData || "Không xác định!";
       Alert.alert("Lỗi", errorMessage);
     } finally {
       isSpecLoadingRef.current = false;
@@ -92,54 +147,8 @@ const Appointment = () => {
     }
   };
 
-  const getProfile = async () => {
-    try {
-      const res = await authApis(user.access_token).get(
-        endpoint.patient_profile,
-      );
-      if (res.data && res.data.active) {
-        setHasProfile(true);
-        setShowProfileModal(false);
-      }
-    } catch (error) {
-      setHasProfile(false);
-      setShowProfileModal(true);
-    }
-  };
-
-  const loadDoctors = async (isLoadMore = false) => {
-    if (isDocLoadingRef.current || (!docHasMore && isLoadMore)) return;
-
-    isDocLoadingRef.current = true;
-    setDocLoading(true);
-
-    try {
-      const currentOffset = isLoadMore ? docOffset + 10 : 0;
-      let url = `${endpoint.doctors}?limit=10&offset=${currentOffset}`;
-      if (selectedSpecialty) {
-        url += `&specialty_id=${selectedSpecialty.id}`;
-      }
-
-      const res = await Apis.get(url);
-      const newData = res.data.results || [];
-
-      if (isLoadMore) {
-        setDoctors((prev) => [...prev, ...newData]);
-        setDocOffset(currentOffset);
-      } else {
-        setDoctors(newData);
-        setDocOffset(0);
-      }
-
-      setDocHasMore(!!res.data.next);
-    } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData) ? errData[0] : (errData || "Không xác định!");
-      Alert.alert("Lỗi", errorMessage);
-    } finally {
-      isDocLoadingRef.current = false;
-      setDocLoading(false);
-    }
+  const getProfile = () => {
+    profileRunnerRef.current?.loadProfile();
   };
 
   const handleCreateAppointment = async () => {
@@ -148,11 +157,54 @@ const Appointment = () => {
       return;
     }
 
+    if (profileStatus === PROFILE_STATUS.MISSING) {
+      setShowProfileModal(true);
+      return;
+    }
+    if (profileStatus === PROFILE_STATUS.ERROR) {
+      setShowProfileErrorModal(true);
+      return;
+    }
+    if (profileStatus === PROFILE_STATUS.UNAUTHORIZED) {
+      Alert.alert(
+        "Phiên đăng nhập đã hết hạn",
+        "Vui lòng đăng nhập lại để tiếp tục.",
+      );
+      return;
+    }
+    if (
+      profileStatus === PROFILE_STATUS.IDLE ||
+      profileStatus === PROFILE_STATUS.LOADING
+    ) {
+      Alert.alert(
+        "Đang kiểm tra hồ sơ",
+        "Vui lòng đợi kiểm tra hồ sơ y tế hoàn tất rồi thử lại.",
+      );
+      if (profileStatus === PROFILE_STATUS.IDLE) {
+        getProfile();
+      }
+      return;
+    }
+
     if (!selectedDoctor || !inputDate || !inputTime) {
       Alert.alert(
         "Thiếu thông tin",
         "Vui lòng chọn đầy đủ Bác sĩ, Ngày và Giờ khám.",
       );
+      return;
+    }
+
+    if (
+      !doctorRunnerRef.current?.isDoctorAllowed(
+        selectedDoctor,
+        selectedSpecialty,
+      )
+    ) {
+      Alert.alert(
+        "Thông tin không hợp lệ",
+        "Bác sĩ đã chọn không thuộc chuyên khoa hiện tại. Vui lòng chọn lại bác sĩ.",
+      );
+      setSelectedDoctor(null);
       return;
     }
 
@@ -174,8 +226,13 @@ const Appointment = () => {
 
       Alert.alert("Thành công", "Đặt lịch khám thành công!");
     } catch (error) {
+      if (error?.response?.status === 401) {
+        return;
+      }
       const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData) ? errData[0] : (errData || "Không xác định!");
+      const errorMessage = Array.isArray(errData)
+        ? errData[0]
+        : errData || "Không xác định!";
       Alert.alert("Lỗi", errorMessage);
     } finally {
       setLoading(false);
@@ -183,20 +240,25 @@ const Appointment = () => {
   };
 
   useEffect(() => {
+    doctorRunnerRef.current?.activate();
+    profileRunnerRef.current?.activate();
     loadSpecialty(false);
+    return () => {
+      doctorRunnerRef.current?.dispose();
+      profileRunnerRef.current?.dispose();
+    };
   }, []);
-
-  useEffect(() => {
-    setDocHasMore(true);
-    loadDoctors(false);
-  }, [selectedSpecialty]);
 
   useFocusEffect(
     useCallback(() => {
-      if (user) {
+      if (user?.access_token) {
         getProfile();
+      } else {
+        setProfileStatus(PROFILE_STATUS.IDLE);
+        setShowProfileModal(false);
+        setShowProfileErrorModal(false);
       }
-    }, [user]),
+    }, [user?.access_token]),
   );
 
   return (
@@ -352,6 +414,8 @@ const Appointment = () => {
         onSelect={(item) => {
           setSelectedSpecialty(item);
           setSelectedDoctor(null);
+          setDoctorModalVisible(false);
+          doctorRunnerRef.current?.selectSpecialty(item);
         }}
       />
 
@@ -364,9 +428,15 @@ const Appointment = () => {
         data={doctors}
         isLoading={docLoading}
         hasMore={docHasMore}
-        onLoadMore={() => loadDoctors(true)}
+        onLoadMore={() => doctorRunnerRef.current?.loadMore()}
         displayFieldRow={(item) => `${item.first_name} ${item.last_name}`}
-        onSelect={(item) => setSelectedDoctor(item)}
+        onSelect={(item) => {
+          if (
+            doctorRunnerRef.current?.isDoctorAllowed(item, selectedSpecialty)
+          ) {
+            setSelectedDoctor(item);
+          }
+        }}
       />
       {loading && <LoadingModal />}
       <Modal
@@ -440,6 +510,81 @@ const Appointment = () => {
               style={{ marginTop: 20 }}
               onPress={() => {
                 setShowProfileModal(false);
+                navigation.navigate("HomeScreen");
+              }}
+            >
+              <Text>Thoát</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+      <Modal
+        visible={showProfileErrorModal}
+        animationType="fade"
+        transparent={true}
+        onRequestClose={() => {}}
+      >
+        <View style={Style.modalOverlay}>
+          <View
+            style={[Style.modalContent, { padding: 24, alignItems: "center" }]}
+          >
+            <View
+              style={{
+                width: 64,
+                height: 64,
+                borderRadius: 32,
+                backgroundColor: "#FEF2F2",
+                justifyContent: "center",
+                alignItems: "center",
+                marginBottom: 16,
+              }}
+            >
+              <Feather name="wifi-off" size={30} color="#EF4444" />
+            </View>
+            <Text
+              style={{
+                fontSize: 18,
+                fontWeight: "bold",
+                color: "#111827",
+                marginBottom: 8,
+                textAlign: "center",
+              }}
+            >
+              Không thể kiểm tra hồ sơ
+            </Text>
+            <Text
+              style={{
+                fontSize: 14,
+                color: "#6B7280",
+                textAlign: "center",
+                marginBottom: 24,
+                lineHeight: 20,
+              }}
+            >
+              {profileErrorMessage ||
+                "Đã xảy ra lỗi khi tải hồ sơ y tế. Vui lòng thử lại."}
+            </Text>
+            <TouchableOpacity
+              style={[
+                Style.actionBtnPrimary,
+                {
+                  width: "100%",
+                  paddingVertical: 12,
+                  justifyContent: "center",
+                  alignItems: "center",
+                },
+              ]}
+              onPress={() => {
+                setShowProfileErrorModal(false);
+                getProfile();
+              }}
+            >
+              <Text style={Style.actionBtnPrimaryText}>Thử lại</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={{ marginTop: 20 }}
+              onPress={() => {
+                setShowProfileErrorModal(false);
                 navigation.navigate("HomeScreen");
               }}
             >
