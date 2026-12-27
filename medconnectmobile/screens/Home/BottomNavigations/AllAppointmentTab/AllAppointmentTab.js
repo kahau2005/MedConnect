@@ -1,4 +1,10 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   View,
   Text,
@@ -9,12 +15,11 @@ import {
   FlatList,
   ActivityIndicator,
   Alert,
-  Platform,
 } from "react-native";
 
 import { Feather, MaterialCommunityIcons } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useNavigation } from "@react-navigation/native";
+import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import DateTimePicker from "@react-native-community/datetimepicker";
 import Style from "./Style";
 import { authApis, endpoint } from "../../../../configs/Apis";
@@ -25,6 +30,12 @@ import {
   formatDateOnly,
   parseDateOnly,
 } from "../../../../helpers/DateTime";
+import {
+  createAppointmentTabRunner,
+  INITIAL_DETAIL_STATE,
+  INITIAL_LIST_STATE,
+  resolveSession,
+} from "./appointmentTabLogic";
 
 const fmt = (n) => Math.round(n).toLocaleString("vi-VN") + "đ";
 
@@ -39,32 +50,63 @@ const getInstructionLabel = (val) => {
   }
 };
 
-const AllAppointmentTab = () => {
+const AllAppointmentTabSession = ({ user }) => {
   const nav = useNavigation();
+  const navRef = useRef(nav);
+  navRef.current = nav;
 
   const [activeFilter, setActiveFilter] = useState("ALL");
   const [searchTxt, setSearchTxt] = useState("");
-  const [kw, setKw] = useState("");
-  const [offset, setOffset] = useState(0);
-
-  const [showDatePicker, setShowDatePicker] = useState(false);
   const [selectedDate, setSelectedDate] = useState(null);
-  const [selectedDoctor, setSelectedDoctor] = useState(null);
-  const [doctorsList, setDoctorsList] = useState([]);
+  const [showDatePicker, setShowDatePicker] = useState(false);
 
-  const [detailModalVisible, setDetailModalVisible] = useState(false);
-  const [selectedAppointment, setSelectedAppointment] = useState(null);
-  const [detailData, setDetailData] = useState(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [listState, setListState] = useState(INITIAL_LIST_STATE);
+  const [detailState, setDetailState] = useState(INITIAL_DETAIL_STATE);
 
-  const [appointment, setAppointment] = useState([]);
-  const [user] = useContext(UserContext);
-  const [loading, setLoading] = useState(false);
-  const [hasMore, setHasMore] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-
-  const isLoadingRef = useRef(false);
+  const { appointments, loading, refreshing } = listState;
+  const { detailModalVisible, selectedAppointment, detailData, loadingDetail } =
+    detailState;
   const isDoctorMode = user?.role === "DOCTOR" || false;
+
+  const draftQueryRef = useRef({ kw: searchTxt, activeFilter, selectedDate });
+  draftQueryRef.current = { kw: searchTxt, activeFilter, selectedDate };
+
+  const runnerRef = useRef(null);
+  if (!runnerRef.current) {
+    runnerRef.current = createAppointmentTabRunner({
+      getToken: () => user?.access_token,
+      getQuery: () => draftQueryRef.current,
+      endpoints: endpoint,
+      createAuthApi: authApis,
+      onAlert: (title, message) => Alert.alert(title, message),
+      onNavigate: (screen, params) => navRef.current.navigate(screen, params),
+      onListPatch: (patch) =>
+        setListState((prev) => ({
+          ...prev,
+          ...patch,
+          appointments:
+            typeof patch.appointments === "function"
+              ? patch.appointments(prev.appointments)
+              : (patch.appointments ?? prev.appointments),
+        })),
+      onDetailPatch: (patch) =>
+        setDetailState((prev) => ({ ...prev, ...patch })),
+    });
+  }
+  const runner = runnerRef.current;
+
+  useLayoutEffect(() => {
+    runner.activate();
+    return () => {
+      runner.dispose();
+    };
+  }, [runner]);
+
+  useFocusEffect(
+    useCallback(() => {
+      runner.onFocus();
+    }, [runner]),
+  );
 
   const getStatusConfig = (status) => {
     switch (status) {
@@ -90,138 +132,49 @@ const AllAppointmentTab = () => {
     return `${day}/${month}/${year}`;
   };
 
+  const handleSearchChange = (text) => {
+    setSearchTxt(text);
+    draftQueryRef.current = { ...draftQueryRef.current, kw: text };
+    runner.scheduleSearch(text);
+  };
+
+  const applyQuery = (overrides) => {
+    const nextQuery = { ...draftQueryRef.current, ...overrides };
+    draftQueryRef.current = nextQuery;
+    runner.loadAppointments({ mode: "replace", query: nextQuery, resetList: true });
+  };
+
+  const handleFilterChange = (nextStatus) => {
+    if (nextStatus === activeFilter && !runner.hasPendingSearch()) return;
+    setActiveFilter(nextStatus);
+    applyQuery({ activeFilter: nextStatus });
+  };
+
+  const handleDateSelect = (nextDate) => {
+    if (nextDate === selectedDate && !runner.hasPendingSearch()) return;
+    setSelectedDate(nextDate);
+    applyQuery({ selectedDate: nextDate });
+  };
+
   const onDateChange = (event, selected) => {
     setShowDatePicker(false);
 
     if (event.type === "set" && selected) {
-      setSelectedDate(formatDateOnly(selected));
-    } else if (event.type === "dismissed") {
-      setShowDatePicker(false);
+      handleDateSelect(formatDateOnly(selected));
     }
   };
 
-  const handleCancelAppointment = async (appointmentId) => {
-    try {
-      await authApis(user.access_token).patch(
-        endpoint.update_appointment(appointmentId),
-        {
-          status: "CANCELED",
-        },
-      );
-      Alert.alert("Thành công!", "Hủy lịch khám thành công!");
-      handleRefresh();
-    } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
-    }
-  };
+  const handleCancelAppointment = (appointmentId) =>
+    runner.cancelAppointment(appointmentId);
 
-  const loadAppointment = async (isLoadMore = false) => {
-    if (isLoadingRef.current || (!hasMore && isLoadMore) || !user?.access_token)
-      return;
-    isLoadingRef.current = true;
-    if (!refreshing) setLoading(true);
-    try {
-      const statusParam = activeFilter === "ALL" ? "" : activeFilter;
-      const dateParam = selectedDate ? `&start__date=${selectedDate}` : "";
-      const doctorParam = selectedDoctor
-        ? `&doctor_id=${selectedDoctor.id}`
-        : "";
+  const handleRefresh = () => runner.refresh();
 
-      const res = await authApis(user.access_token).get(
-        `${endpoint.appointment}?offset=${offset}&search=${kw}&status=${statusParam}${dateParam}${doctorParam}`,
-      );
-      const newData = res.data.results || [];
-      if (isLoadMore) {
-        setAppointment((prev) => [...prev, ...newData]);
-      } else {
-        setAppointment(newData);
-      }
-      setHasMore(res.data.next !== null && newData.length > 0);
-    } catch (error) {
-      setHasMore(false);
-    } finally {
-      isLoadingRef.current = false;
-      setLoading(false);
-    }
-  };
+  const handleGoToChat = (appointmentId, status) =>
+    runner.goToChat(appointmentId, status);
 
-  const handleRefresh = async () => {
-    setRefreshing(true);
-    setOffset(0);
-    setHasMore(true);
-    await loadAppointment(false);
-    setRefreshing(false);
-  };
+  const openDetail = (item) => runner.openDetail(item);
 
-  useEffect(() => {
-    if (!user) return;
-    setHasMore(true);
-    if (offset === 0) loadAppointment(false);
-    else setOffset(0);
-  }, [user, kw, activeFilter, selectedDate]);
-
-  useEffect(() => {
-    if (!user) return;
-    if (offset > 0) loadAppointment(true);
-  }, [offset, user]);
-
-  const handleGoToChat = async (appointmentId, status) => {
-    try {
-      const response = await authApis(user.access_token).post(
-        endpoint.chat_room(appointmentId),
-      );
-      if (response.status === 201 || response.status === 200) {
-        nav.navigate("ChatStream", { appointmentId, status });
-      }
-    } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
-    }
-  };
-
-  const openDetail = async (item) => {
-    if (item.status !== "COMPLETED") return;
-    setSelectedAppointment(item);
-    setDetailData(null);
-    setDetailModalVisible(true);
-    setLoadingDetail(true);
-    try {
-      const res = await authApis(user.access_token).get(
-        endpoint.appointmentDetails(item.id),
-      );
-      setDetailData(res.data);
-    } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
-    } finally {
-      setLoadingDetail(false);
-    }
-  };
-
-  useEffect(() => {
-    const t = setTimeout(() => setKw(searchTxt), 500);
-    return () => clearTimeout(t);
-  }, [searchTxt]);
-
-  if (!user) {
-    return (
-      <LoginPanel
-        headerTitle="Tài khoản"
-        title="Chào mừng bạn đến với MedConnect"
-        subtitle="Vui lòng đăng nhập hoặc tạo tài khoản để quản lý hồ sơ y tế và đặt lịch khám cùng bác sĩ."
-      />
-    );
-  }
+  const closeDetail = () => runner.closeDetail();
 
   const renderDetailContent = () => {
     if (loadingDetail) {
@@ -416,7 +369,7 @@ const AllAppointmentTab = () => {
             placeholder="Tên bác sĩ, triệu chứng, tên bệnh"
             placeholderTextColor="#9CA3AF"
             value={searchTxt}
-            onChangeText={setSearchTxt}
+            onChangeText={handleSearchChange}
           />
         </View>
         {!isDoctorMode && (
@@ -461,7 +414,7 @@ const AllAppointmentTab = () => {
                 </TouchableOpacity>
                 {selectedDate && (
                   <TouchableOpacity
-                    onPress={() => setSelectedDate(null)}
+                    onPress={() => handleDateSelect(null)}
                     style={{ padding: 4 }}
                   >
                     <Feather name="x-circle" size={16} color="#0066FF" />
@@ -482,7 +435,7 @@ const AllAppointmentTab = () => {
                       Style.statusChip,
                       activeFilter === status && Style.statusChipActive,
                     ]}
-                    onPress={() => setActiveFilter(status)}
+                    onPress={() => handleFilterChange(status)}
                   >
                     <Text
                       style={[
@@ -503,19 +456,17 @@ const AllAppointmentTab = () => {
       </View>
 
       <FlatList
-        data={appointment}
+        data={appointments}
         keyExtractor={(item, index) =>
-          item.id ? item.id.toString() : index.toString()
+          item.id != null ? item.id.toString() : index.toString()
         }
         contentContainerStyle={Style.scrollContent}
         showsVerticalScrollIndicator={false}
         refreshing={refreshing}
         onRefresh={handleRefresh}
-        onEndReached={() => {
-          if (!loading && hasMore) setOffset((prev) => prev + 8);
-        }}
+        onEndReached={() => runner.loadAppointments({ mode: "append" })}
         onEndReachedThreshold={0.3}
-        ListFooterComponent={() =>
+        ListFooterComponent={
           loading && !refreshing ? (
             <View style={{ paddingVertical: 20 }}>
               <ActivityIndicator size="small" color="#0066FF" />
@@ -649,6 +600,7 @@ const AllAppointmentTab = () => {
         visible={detailModalVisible}
         animationType="slide"
         transparent={true}
+        onRequestClose={closeDetail}
       >
         <View style={Style.modalOverlay}>
           <View style={Style.modalContent}>
@@ -661,7 +613,7 @@ const AllAppointmentTab = () => {
               </View>
               <TouchableOpacity
                 style={Style.closeBtn}
-                onPress={() => setDetailModalVisible(false)}
+                onPress={closeDetail}
               >
                 <Feather name="x" size={22} color="#6B7280" />
               </TouchableOpacity>
@@ -672,6 +624,24 @@ const AllAppointmentTab = () => {
       </Modal>
     </SafeAreaView>
   );
+};
+
+const AllAppointmentTab = () => {
+  const [user] = useContext(UserContext);
+  const sessionRef = useRef({ identity: null, token: null, seq: 0, key: null });
+  sessionRef.current = resolveSession(sessionRef.current, user);
+
+  if (!user) {
+    return (
+      <LoginPanel
+        headerTitle="Tài khoản"
+        title="Chào mừng bạn đến với MedConnect"
+        subtitle="Vui lòng đăng nhập hoặc tạo tài khoản để quản lý hồ sơ y tế và đặt lịch khám cùng bác sĩ."
+      />
+    );
+  }
+
+  return <AllAppointmentTabSession key={sessionRef.current.key} user={user} />;
 };
 
 export default AllAppointmentTab;
