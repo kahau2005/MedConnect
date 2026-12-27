@@ -8,7 +8,7 @@ import {
 import { Alert, Platform, StyleSheet } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import { OverlayProvider } from "stream-chat-expo";
+import { mergeThemes, OverlayProvider } from "stream-chat-expo";
 import {
   getMessaging,
   onMessage,
@@ -52,6 +52,8 @@ const fontConfig = {
     fontSize: 20,
   },
 };
+
+const LIGHT_CHAT_THEME = mergeThemes({ scheme: "light" });
 
 const theme = {
   ...MD3LightTheme,
@@ -128,7 +130,7 @@ export default function App() {
   return (
     <GestureHandlerRootView style={styles.root}>
       <SafeAreaProvider>
-        <OverlayProvider>
+        <OverlayProvider value={{ style: LIGHT_CHAT_THEME }}>
           <UserContext.Provider value={[user, dispatch]}>
             <PaperProvider theme={theme}>
               <NavigationContainer ref={navigationRef}>
