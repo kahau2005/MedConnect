@@ -4,14 +4,27 @@ import {
   Text,
   ActivityIndicator,
   Platform,
-  KeyboardAvoidingView,
+  TouchableOpacity,
+  Keyboard,
 } from "react-native";
+import { Feather } from "@expo/vector-icons";
 import { Button } from "react-native-paper";
-import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
 import { useNavigation, useRoute } from "@react-navigation/native";
 
 import { StreamChat } from "stream-chat";
-import { Chat, Channel, MessageList, MessageComposer } from "stream-chat-expo";
+import {
+  Chat,
+  Channel,
+  MessageList,
+  MessageComposer,
+  WithComponents,
+  mergeThemes,
+  useMessageInputContext,
+} from "stream-chat-expo";
 
 import { UserContext } from "../../contexts/UserContext";
 import { authApis, endpoint, STREAM_API } from "../../configs/Apis";
@@ -29,6 +42,35 @@ import {
   INITIAL_CHAT_STATE,
 } from "./chatStreamLogic";
 
+const LIGHT_CHAT_THEME = mergeThemes({ scheme: "light" });
+
+const CustomSendButton = ({ disabled, sendMessage: propsSendMessage }) => {
+  const { sendMessage: ctxSendMessage } = useMessageInputContext();
+  const sendMessage = propsSendMessage || ctxSendMessage;
+
+  return (
+    <TouchableOpacity
+      disabled={disabled}
+      onPress={() => {
+        if (!disabled && typeof sendMessage === "function") {
+          sendMessage();
+        }
+      }}
+      activeOpacity={0.75}
+      style={{
+        width: 36,
+        height: 36,
+        borderRadius: 18,
+        backgroundColor: disabled ? "#D1D5DB" : "#0066FF",
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      <Feather name="send" size={16} color="#FFFFFF" />
+    </TouchableOpacity>
+  );
+};
+
 const ChatStream = () => {
   const nav = useNavigation();
   const route = useRoute();
@@ -43,7 +85,23 @@ const ChatStream = () => {
   const [loadingAction, setLoadingAction] = useState(false);
 
   const [chatState, setChatState] = useState(INITIAL_CHAT_STATE);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
   const controllerRef = useRef(null);
+  const insets = useSafeAreaInsets();
+
+  useEffect(() => {
+    if (Platform.OS !== "android") return undefined;
+    const showSub = Keyboard.addListener("keyboardDidShow", (event) => {
+      setKeyboardHeight(event?.endCoordinates?.height || 0);
+    });
+    const hideSub = Keyboard.addListener("keyboardDidHide", () => {
+      setKeyboardHeight(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   const [selectedPrescription, setSelectedPrescription] = useState(null);
   const [selectedMedForInput, setSelectedMedForInput] = useState(null);
@@ -143,7 +201,7 @@ const ChatStream = () => {
   return (
     <SafeAreaView
       style={{ flex: 1, backgroundColor: "#F9FAFB" }}
-      edges={["bottom", "left", "right"]}
+      edges={["left", "right"]}
     >
       <Header
         nav={nav}
@@ -155,20 +213,31 @@ const ChatStream = () => {
         onPayment={handlePatientPayment}
       />
 
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-        keyboardVerticalOffset={Platform.OS === "ios" ? 90 : 90}
+      <View
+        style={{
+          flex: 1,
+          paddingBottom:
+            Platform.OS === "android" && keyboardHeight > 0
+              ? keyboardHeight + insets.bottom
+              : 0,
+        }}
       >
-        <Chat client={chatClient}>
-          <Channel channel={channel} keyboardBehavior={null}>
-            <View style={{ flex: 1 }}>
-              <MessageList />
-              <MessageComposer />
-            </View>
-          </Channel>
+        <Chat client={chatClient} style={LIGHT_CHAT_THEME}>
+          <WithComponents overrides={{ SendButton: CustomSendButton }}>
+            <Channel
+              channel={channel}
+              disableKeyboardCompatibleView={Platform.OS === "android"}
+              keyboardBehavior={Platform.OS === "ios" ? "padding" : undefined}
+              keyboardVerticalOffset={Platform.OS === "ios" ? 90 : 0}
+            >
+              <View style={{ flex: 1 }}>
+                <MessageList />
+                <MessageComposer />
+              </View>
+            </Channel>
+          </WithComponents>
         </Chat>
-      </KeyboardAvoidingView>
+      </View>
 
       {user?.role === "DOCTOR" && (
         <>
