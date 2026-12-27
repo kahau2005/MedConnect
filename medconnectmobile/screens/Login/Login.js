@@ -20,6 +20,34 @@ import { UserContext } from "../../contexts/UserContext";
 import { requestUserPermission } from "../../configs/FCMService";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
+const getLoginErrorMessage = (error) => {
+  if (!error?.response) {
+    return "Không thể kết nối đến máy chủ. Vui lòng kiểm tra mạng và thử lại.";
+  }
+
+  const { status, data } = error.response;
+  const oauthError = data?.error;
+
+  if (oauthError === "invalid_grant") {
+    return "Tên đăng nhập hoặc mật khẩu không đúng.";
+  }
+  if (oauthError === "invalid_client" || oauthError === "unauthorized_client") {
+    return "Không thể xác thực ứng dụng. Vui lòng thử lại sau.";
+  }
+  if (status === 429) {
+    return "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít phút.";
+  }
+  if (status >= 500) {
+    return "Máy chủ đang gặp sự cố. Vui lòng thử lại sau.";
+  }
+
+  const errData = data?.err;
+  if (Array.isArray(errData)) {
+    return errData[0];
+  }
+  return errData || data?.detail || "Đăng nhập thất bại. Vui lòng thử lại.";
+};
+
 const Login = () => {
   const nav = useNavigation();
   const [username, setUsername] = useState("");
@@ -55,11 +83,14 @@ const Login = () => {
       nav.navigate("HomeScreen");
       requestUserPermission(res.data.access_token);
     } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
+      if (__DEV__) {
+        console.error("Login failed:", {
+          status: error?.response?.status,
+          error: error?.response?.data?.error,
+          error_description: error?.response?.data?.error_description,
+        });
+      }
+      Alert.alert("Lỗi", getLoginErrorMessage(error));
     } finally {
       setLoading(false);
     }
