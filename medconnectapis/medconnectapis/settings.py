@@ -45,6 +45,7 @@ INSTALLED_APPS = [
     "django_filters",
     "oauth2_provider",
     "medconnectapp.apps.MedconnectappConfig",
+    "medical_scribe.apps.MedicalScribeConfig",
     "corsheaders",
     "django_celery_beat",
 ]
