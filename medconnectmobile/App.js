@@ -1,7 +1,10 @@
 import "react-native-gesture-handler";
-import { useEffect, useReducer } from "react";
+import { useEffect, useReducer, useRef } from "react";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
-import { NavigationContainer } from "@react-navigation/native";
+import {
+  createNavigationContainerRef,
+  NavigationContainer,
+} from "@react-navigation/native";
 import { Alert, Platform, StyleSheet } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -29,6 +32,8 @@ import UserReducer from "./reducers/UserReducer";
 import CallStream from "./screens/CallStream/CallStream";
 import Register from "./screens/Register/Register";
 import { registerDevice } from "./configs/FCMService";
+import { setUnauthorizedHandler } from "./configs/Apis";
+import { createUnauthorizedSessionHandler } from "./helpers/AuthSession";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const Stack = createNativeStackNavigator();
@@ -55,6 +60,9 @@ const theme = {
 
 export default function App() {
   const [user, dispatch] = useReducer(UserReducer, null);
+  const userRef = useRef(user);
+  userRef.current = user;
+  const navigationRef = useRef(createNavigationContainerRef()).current;
 
   const checkPersistedUser = async () => {
     try {
@@ -71,6 +79,24 @@ export default function App() {
   useEffect(() => {
     checkPersistedUser();
   }, []);
+
+  useEffect(() => {
+    const handleUnauthorized = createUnauthorizedSessionHandler({
+      getCurrentUser: () => userRef.current,
+      clearStoredUser: () => AsyncStorage.removeItem("user"),
+      onLogout: () => dispatch({ type: "LOGOUT" }),
+      onNotifyExpired: (title, message) => Alert.alert(title, message),
+      onNavigateLogin: () => {
+        if (navigationRef.isReady()) {
+          navigationRef.navigate("Login");
+        }
+      },
+    });
+    setUnauthorizedHandler(handleUnauthorized);
+    return () => {
+      setUnauthorizedHandler(null);
+    };
+  }, [navigationRef]);
 
   useEffect(() => {
     const messagingInstance = getMessaging();
@@ -106,7 +132,7 @@ export default function App() {
         <OverlayProvider>
           <UserContext.Provider value={[user, dispatch]}>
             <PaperProvider theme={theme}>
-              <NavigationContainer>
+              <NavigationContainer ref={navigationRef}>
                 <Stack.Navigator
                   initialRouteName="HomeScreen"
                   screenOptions={{

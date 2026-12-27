@@ -36,6 +36,10 @@ import {
   INITIAL_LIST_STATE,
   resolveSession,
 } from "./appointmentTabLogic";
+import {
+  formatServiceTestResult,
+  getAppointmentCounterpartDisplay,
+} from "./appointmentDisplay";
 
 const fmt = (n) => Math.round(n).toLocaleString("vi-VN") + "đ";
 
@@ -141,7 +145,11 @@ const AllAppointmentTabSession = ({ user }) => {
   const applyQuery = (overrides) => {
     const nextQuery = { ...draftQueryRef.current, ...overrides };
     draftQueryRef.current = nextQuery;
-    runner.loadAppointments({ mode: "replace", query: nextQuery, resetList: true });
+    runner.loadAppointments({
+      mode: "replace",
+      query: nextQuery,
+      resetList: true,
+    });
   };
 
   const handleFilterChange = (nextStatus) => {
@@ -270,8 +278,10 @@ const AllAppointmentTabSession = ({ user }) => {
             <View style={Style.itemList}>
               {services.map((svc, idx) => {
                 const lineTotal = svc.quantity * parseFloat(svc.unit_price);
+                const resultView = formatServiceTestResult(svc);
+                const itemKey = svc.id != null ? `svc-${svc.id}` : `svc-${idx}`;
                 return (
-                  <View key={`svc-${idx}`} style={Style.itemRow}>
+                  <View key={itemKey} style={Style.itemRow}>
                     <View style={Style.itemLeft}>
                       <View style={Style.bulletPoint} />
                       <View style={{ flex: 1 }}>
@@ -285,6 +295,34 @@ const AllAppointmentTabSession = ({ user }) => {
                         >
                           SL: {svc.quantity} × {fmt(parseFloat(svc.unit_price))}
                         </Text>
+                        {resultView.hasResult ? (
+                          <View style={Style.testResultBox}>
+                            <Text style={Style.testResultType}>
+                              Loại: {resultView.typeLabel}
+                            </Text>
+                            {resultView.indicators.map((ind, indIdx) => (
+                              <Text
+                                key={`${itemKey}-ind-${indIdx}`}
+                                style={Style.testResultIndicator}
+                              >
+                                • {ind.key}: {ind.value}
+                              </Text>
+                            ))}
+                            {resultView.conclusion ? (
+                              <Text style={Style.testResultConclusion}>
+                                Kết luận: {resultView.conclusion}
+                              </Text>
+                            ) : resultView.indicators.length === 0 ? (
+                              <Text style={Style.testResultEmpty}>
+                                Chưa có chỉ số hoặc kết luận.
+                              </Text>
+                            ) : null}
+                          </View>
+                        ) : (
+                          <Text style={Style.testResultEmpty}>
+                            {resultView.emptyLabel}
+                          </Text>
+                        )}
                       </View>
                     </View>
                     <Text style={Style.itemPrice}>{fmt(lineTotal)}</Text>
@@ -478,6 +516,11 @@ const AllAppointmentTabSession = ({ user }) => {
         renderItem={({ item }) => {
           const statusConfig = getStatusConfig(item.status);
           const { date, time } = formatDateTime(item.start);
+          const counterpart = getAppointmentCounterpartDisplay(
+            item,
+            isDoctorMode,
+            user?.id,
+          );
 
           return (
             <TouchableOpacity
@@ -491,11 +534,7 @@ const AllAppointmentTabSession = ({ user }) => {
                     <Feather name="user" size={20} color="#9CA3AF" />
                   </View>
                   <View style={Style.doctorInfo}>
-                    <Text style={Style.doctorName}>
-                      {item.doctor_info
-                        ? `${item.doctor_info.first_name} ${item.doctor_info.last_name}`
-                        : `Bác sĩ ID: ${item.doctor}`}
-                    </Text>
+                    <Text style={Style.doctorName}>{counterpart.title}</Text>
                     <Text style={Style.doctorSpec}>
                       {item.reason || "Không rõ lý do khám"}
                     </Text>
@@ -609,12 +648,12 @@ const AllAppointmentTabSession = ({ user }) => {
                 <Text style={Style.modalTitle}>Chi tiết hồ sơ</Text>
                 <Text style={Style.modalSubTitle}>
                   Mã lịch khám: #{selectedAppointment?.id}
+                  {isDoctorMode && selectedAppointment
+                    ? ` · ${getAppointmentCounterpartDisplay(selectedAppointment, true, user?.id).title}`
+                    : ""}
                 </Text>
               </View>
-              <TouchableOpacity
-                style={Style.closeBtn}
-                onPress={closeDetail}
-              >
+              <TouchableOpacity style={Style.closeBtn} onPress={closeDetail}>
                 <Feather name="x" size={22} color="#6B7280" />
               </TouchableOpacity>
             </View>
