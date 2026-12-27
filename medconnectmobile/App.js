@@ -1,11 +1,14 @@
 import "react-native-gesture-handler";
-import { useEffect, useReducer } from "react";
+import { useEffect, useReducer, useRef } from "react";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
-import { NavigationContainer } from "@react-navigation/native";
+import {
+  createNavigationContainerRef,
+  NavigationContainer,
+} from "@react-navigation/native";
 import { Alert, Platform, StyleSheet } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import { OverlayProvider } from "stream-chat-expo";
+import { mergeThemes, OverlayProvider } from "stream-chat-expo";
 import {
   getMessaging,
   onMessage,
@@ -29,7 +32,9 @@ import UserReducer from "./reducers/UserReducer";
 import CallStream from "./screens/CallStream/CallStream";
 import Register from "./screens/Register/Register";
 import { registerDevice } from "./configs/FCMService";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { setUnauthorizedHandler } from "./configs/Apis";
+import { createUnauthorizedSessionHandler } from "./helpers/AuthSession";
+import { clearUserSession, loadUserSession } from "./configs/SessionStore";
 
 const Stack = createNativeStackNavigator();
 
@@ -48,6 +53,8 @@ const fontConfig = {
   },
 };
 
+const LIGHT_CHAT_THEME = mergeThemes({ scheme: "light" });
+
 const theme = {
   ...MD3LightTheme,
   fonts: configureFonts({ config: fontConfig }),
@@ -55,15 +62,17 @@ const theme = {
 
 export default function App() {
   const [user, dispatch] = useReducer(UserReducer, null);
+  const userRef = useRef(user);
+  userRef.current = user;
+  const navigationRef = useRef(createNavigationContainerRef()).current;
 
   const checkPersistedUser = async () => {
     try {
-      const storedUser = await AsyncStorage.getItem("user");
-      if (storedUser) {
-        const parsedUser = JSON.parse(storedUser);
+      const persistedUser = await loadUserSession();
+      if (persistedUser) {
         dispatch({
           type: "LOGIN",
-          payload: parsedUser,
+          payload: persistedUser,
         });
       }
     } catch (err) {}
@@ -71,6 +80,24 @@ export default function App() {
   useEffect(() => {
     checkPersistedUser();
   }, []);
+
+  useEffect(() => {
+    const handleUnauthorized = createUnauthorizedSessionHandler({
+      getCurrentUser: () => userRef.current,
+      clearStoredUser: () => clearUserSession(),
+      onLogout: () => dispatch({ type: "LOGOUT" }),
+      onNotifyExpired: (title, message) => Alert.alert(title, message),
+      onNavigateLogin: () => {
+        if (navigationRef.isReady()) {
+          navigationRef.navigate("Login");
+        }
+      },
+    });
+    setUnauthorizedHandler(handleUnauthorized);
+    return () => {
+      setUnauthorizedHandler(null);
+    };
+  }, [navigationRef]);
 
   useEffect(() => {
     const messagingInstance = getMessaging();
@@ -103,10 +130,10 @@ export default function App() {
   return (
     <GestureHandlerRootView style={styles.root}>
       <SafeAreaProvider>
-        <OverlayProvider>
+        <OverlayProvider value={{ style: LIGHT_CHAT_THEME }}>
           <UserContext.Provider value={[user, dispatch]}>
             <PaperProvider theme={theme}>
-              <NavigationContainer>
+              <NavigationContainer ref={navigationRef}>
                 <Stack.Navigator
                   initialRouteName="HomeScreen"
                   screenOptions={{

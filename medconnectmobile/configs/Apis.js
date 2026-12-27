@@ -31,18 +31,35 @@ export const endpoint = {
 };
 
 export const STREAM_API = process.env.EXPO_PUBLIC_STREAM_API_KEY;
+export const BASE_URL = process.env.EXPO_PUBLIC_API_URL;
+
+let unauthorizedHandler = null;
+
+export const setUnauthorizedHandler = (handler) => {
+  unauthorizedHandler = typeof handler === "function" ? handler : null;
+};
 
 export const authApis = (token) => {
-  return axios.create({
-    baseURL:
-      "https://medconnect-aca.icydesert-d50d1a9e.southeastasia.azurecontainerapps.io/",
+  const client = axios.create({
+    baseURL: BASE_URL,
     headers: {
       Authorization: `Bearer ${token}`,
     },
   });
+
+  client.interceptors.response.use(
+    (response) => response,
+    (error) => {
+      if (error?.response?.status === 401 && unauthorizedHandler) {
+        unauthorizedHandler({ token, error });
+      }
+      return Promise.reject(error);
+    },
+  );
+
+  return client;
 };
 
 export default axios.create({
-  baseURL:
-    "https://medconnect-aca.icydesert-d50d1a9e.southeastasia.azurecontainerapps.io/",
+  baseURL: BASE_URL,
 });

@@ -1,11 +1,7 @@
-import datetime
-
 from django.contrib import admin
-from django.db.models import Case, CharField, Count, Sum, Value, When
-from django.db.models.functions import ExtractYear, Now, TruncMonth
 from django.template.response import TemplateResponse
 from django.urls import path
-from django.utils.safestring import mark_safe
+from django.utils.html import format_html
 from django_celery_beat.admin import (
     ClockedScheduleAdmin,
     CrontabScheduleAdmin,
@@ -19,12 +15,8 @@ from django_celery_beat.models import (
     SolarSchedule,
 )
 
-from medconnectapp.models import (
-    Appointment,
-    AppointmentService,
-    PatientProfile,
-    Payment,
-)
+from medconnectapp.services import BusinessRuleError
+from medconnectapp.services import reports as report_service
 
 from . import models
 
@@ -38,99 +30,45 @@ class MyAdminSite(admin.AdminSite):
         ] + super().get_urls()
 
     def stats(self, request):
-        age_groups = list(
-            PatientProfile.objects.filter(active=True)
-            .annotate(age=ExtractYear(Now()) - ExtractYear("dob"))
-            .annotate(
-                age_group=Case(
-                    When(age__lt=18, then=Value("Trẻ em")),
-                    When(age__gte=18, age__lte=30, then=Value("Thanh niên")),
-                    When(age__gt=30, age__lte=60, then=Value("Trung niên")),
-                    When(age__gt=60, then=Value("Cao tuổi")),
-                    output_field=CharField(),
-                )
+        from_date_raw = request.GET.get("from_date") or ""
+        to_date_raw = request.GET.get("to_date") or ""
+        try:
+            from_date, to_date = report_service.parse_date_range(
+                from_date_raw, to_date_raw
             )
-            .values("age_group")
-            .annotate(total=Count("user_id"))
-            .order_by("age_group")
+        except BusinessRuleError:
+            from_date = to_date = None
+            from_date_raw = to_date_raw = ""
+
+        demographics = report_service.get_patient_demographics_report(
+            from_date=from_date, to_date=to_date
+        )
+        clinical = report_service.get_clinical_report(
+            from_date=from_date, to_date=to_date, limit=50
+        )
+        revenue = report_service.get_revenue_report(
+            from_date=from_date, to_date=to_date, granularity="month"
         )
 
-        gender_distribution = list(
-            PatientProfile.objects.filter(active=True)
-            .values("gender")
-            .annotate(total=Count("user_id"))
-            .order_by("gender")
-        )
-
-        specialty_distribution = list(
-            Appointment.objects.filter(active=True)
-            .values("doctor__specialty__name")
-            .annotate(total=Count("user_id", distinct=True))
-            .order_by("doctor__specialty__name")
-        )
-
-        from_date = request.GET.get("from_date")
-        to_date = request.GET.get("to_date")
-
-        service_qs = AppointmentService.objects.filter(active=True)
-        disease_qs = Appointment.objects.filter(
-            active=True, status=Appointment.AppointmentStatus.COMPLETED
-        )
-
-        payment_qs = Payment.objects.filter(
-            status=Payment.PaymentStatus.PAID, active=True
-        )
-
-        if from_date:
-            try:
-                parsed = datetime.strptime(from_date, "%Y-%m-%d").date()
-                service_qs = service_qs.filter(appointment__start__date__gte=parsed)
-                disease_qs = disease_qs.filter(start__date__gte=parsed)
-                payment_qs = payment_qs.filter(created_at__date__gte=parsed)
-            except Exception:
-                pass
-
-        if to_date:
-            try:
-                parsed = datetime.strptime(to_date, "%Y-%m-%d").date()
-                service_qs = service_qs.filter(appointment__start__date__lte=parsed)
-                disease_qs = disease_qs.filter(start__date__lte=parsed)
-                payment_qs = payment_qs.filter(created_at__date__lte=parsed)
-            except Exception:
-                pass
-
-        services = list(
-            service_qs.values("service__name")
-            .annotate(total_quantity=Sum("quantity"))
-            .order_by("-total_quantity")
-        )
-
-        diseases = list(
-            disease_qs.values("diagnosis__name")
-            .annotate(total_appointments=Count("id"))
-            .order_by("-total_appointments")
-        )
-
-        total_revenue = payment_qs.aggregate(total=Sum("total_amount"))["total"] or 0
-
-        revenue_by_date = list(
-            payment_qs.annotate(date=TruncMonth("created_at"))
-            .values("date")
-            .annotate(daily_total=Sum("total_amount"))
-            .order_by("date")
-        )
+        revenue_by_month = [
+            {
+                "month": item["period"],
+                "monthly_total": item["total_revenue"],
+            }
+            for item in revenue["series"]
+        ]
 
         context = {
             **self.each_context(request),
-            "age_groups": age_groups,
-            "genders": gender_distribution,
-            "specialties": specialty_distribution,
-            "services": services,
-            "diseases": diseases,
-            "total_revenue": total_revenue,
-            "revenue_by_date": revenue_by_date,
-            "from_date": from_date or "",
-            "to_date": to_date or "",
+            "age_groups": demographics["age_groups"],
+            "genders": demographics["genders"],
+            "specialties": demographics["specialties"],
+            "services": clinical["services"],
+            "diseases": clinical["diseases"],
+            "total_revenue": revenue["total_revenue"],
+            "revenue_by_month": revenue_by_month,
+            "from_date": from_date_raw,
+            "to_date": to_date_raw,
         }
 
         return TemplateResponse(request, "admin/stats.html", context)
@@ -141,7 +79,7 @@ class MyServiceAdmin(admin.ModelAdmin):
 
     def image_view(self, service):
         if service.image:
-            return mark_safe(f"<img src='{service.image.url}' width='400' />")
+            return format_html('<img src="{}" width="400" />', service.image.url)
         return None
 
 
@@ -150,7 +88,7 @@ class MyUserAdmin(admin.ModelAdmin):
 
     def image_view(self, user):
         if user.avatar:
-            return mark_safe(f"<img src='{user.avatar.url}' width='400' />")
+            return format_html('<img src="{}" width="400" />', user.avatar.url)
         return None
 
 
@@ -159,7 +97,7 @@ class MySpecialtyAdmin(admin.ModelAdmin):
 
     def image_view(self, specialty):
         if specialty.image:
-            return mark_safe(f"<img src='{specialty.image.url}' width='200' />")
+            return format_html('<img src="{}" width="200" />', specialty.image.url)
         return None
 
 

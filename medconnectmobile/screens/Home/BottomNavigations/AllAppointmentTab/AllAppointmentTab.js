@@ -1,93 +1,97 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   View,
   Text,
   ScrollView,
   TouchableOpacity,
   TextInput,
-  Modal,
   FlatList,
   ActivityIndicator,
   Alert,
-  Platform,
 } from "react-native";
 
-import { Feather, MaterialCommunityIcons } from "@expo/vector-icons";
+import { Feather } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useNavigation } from "@react-navigation/native";
+import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import DateTimePicker from "@react-native-community/datetimepicker";
-import dayjs from "dayjs";
-import utc from "dayjs/plugin/utc";
-dayjs.extend(utc);
 import Style from "./Style";
 import { authApis, endpoint } from "../../../../configs/Apis";
 import { UserContext } from "../../../../contexts/UserContext";
 import LoginPanel from "../../../../components/LoginPanel/LoginPanel";
+import { formatDateOnly, parseDateOnly } from "../../../../helpers/DateTime";
+import {
+  createAppointmentTabRunner,
+  INITIAL_DETAIL_STATE,
+  INITIAL_LIST_STATE,
+  resolveSession,
+} from "./appointmentTabLogic";
+import { getStatusConfig } from "./appointmentDisplay";
+import AppointmentCard from "./AppointmentCard";
+import AppointmentDetailModal from "./AppointmentDetailModal";
 
-const fmt = (n) => Math.round(n).toLocaleString("vi-VN") + "đ";
-
-const getInstructionLabel = (val) => {
-  switch (val) {
-    case "AFTER_MEAL":
-      return "Sau ăn";
-    case "BEFORE_MEAL":
-      return "Trước ăn";
-    default:
-      return val || "";
-  }
-};
-
-const AllAppointmentTab = () => {
+const AllAppointmentTabSession = ({ user }) => {
   const nav = useNavigation();
+  const navRef = useRef(nav);
+  navRef.current = nav;
 
   const [activeFilter, setActiveFilter] = useState("ALL");
   const [searchTxt, setSearchTxt] = useState("");
-  const [kw, setKw] = useState("");
-  const [offset, setOffset] = useState(0);
-
-  const [showDatePicker, setShowDatePicker] = useState(false);
   const [selectedDate, setSelectedDate] = useState(null);
-  const [selectedDoctor, setSelectedDoctor] = useState(null);
-  const [doctorsList, setDoctorsList] = useState([]);
+  const [showDatePicker, setShowDatePicker] = useState(false);
 
-  const [detailModalVisible, setDetailModalVisible] = useState(false);
-  const [selectedAppointment, setSelectedAppointment] = useState(null);
-  const [detailData, setDetailData] = useState(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [listState, setListState] = useState(INITIAL_LIST_STATE);
+  const [detailState, setDetailState] = useState(INITIAL_DETAIL_STATE);
 
-  const [appointment, setAppointment] = useState([]);
-  const [user] = useContext(UserContext);
-  const [loading, setLoading] = useState(false);
-  const [hasMore, setHasMore] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-
-  const isLoadingRef = useRef(false);
+  const { appointments, loading, refreshing } = listState;
+  const { detailModalVisible, selectedAppointment, detailData, loadingDetail } =
+    detailState;
   const isDoctorMode = user?.role === "DOCTOR" || false;
 
-  const getStatusConfig = (status) => {
-    switch (status) {
-      case "SCHEDULED":
-        return { label: "Sắp tới", bg: "#EBF4FF", text: "#0066FF" };
-      case "PENDING":
-        return { label: "Đang khám", bg: "#FFF7E6", text: "#FF9800" };
-      case "COMPLETED":
-        return { label: "Hoàn thành", bg: "#E8FBF4", text: "#00D084" };
-      case "CANCELLED":
-      case "CANCELED":
-        return { label: "Đã hủy", bg: "#FEF2F2", text: "#EF4444" };
-      default:
-        return { label: status, bg: "#F3F4F6", text: "#374151" };
-    }
-  };
+  const draftQueryRef = useRef({ kw: searchTxt, activeFilter, selectedDate });
+  draftQueryRef.current = { kw: searchTxt, activeFilter, selectedDate };
 
-  const formatDateTime = (isoString) => {
-    if (!isoString) return { date: "--/--/----", time: "--:--" };
-    const d = dayjs.utc(isoString);
-    return {
-      date: d.format("DD/MM/YYYY"),
-      time: d.format("hh:mm A"),
+  const runnerRef = useRef(null);
+  if (!runnerRef.current) {
+    runnerRef.current = createAppointmentTabRunner({
+      getToken: () => user?.access_token,
+      getQuery: () => draftQueryRef.current,
+      endpoints: endpoint,
+      createAuthApi: authApis,
+      onAlert: (title, message) => Alert.alert(title, message),
+      onNavigate: (screen, params) => navRef.current.navigate(screen, params),
+      onListPatch: (patch) =>
+        setListState((prev) => ({
+          ...prev,
+          ...patch,
+          appointments:
+            typeof patch.appointments === "function"
+              ? patch.appointments(prev.appointments)
+              : (patch.appointments ?? prev.appointments),
+        })),
+      onDetailPatch: (patch) =>
+        setDetailState((prev) => ({ ...prev, ...patch })),
+    });
+  }
+  const runner = runnerRef.current;
+
+  useLayoutEffect(() => {
+    runner.activate();
+    return () => {
+      runner.dispose();
     };
-  };
+  }, [runner]);
+
+  useFocusEffect(
+    useCallback(() => {
+      runner.onFocus();
+    }, [runner]),
+  );
 
   const displaySelectedDate = (dateStr) => {
     if (!dateStr) return "Chọn ngày";
@@ -95,320 +99,53 @@ const AllAppointmentTab = () => {
     return `${day}/${month}/${year}`;
   };
 
+  const handleSearchChange = (text) => {
+    setSearchTxt(text);
+    draftQueryRef.current = { ...draftQueryRef.current, kw: text };
+    runner.scheduleSearch(text);
+  };
+
+  const applyQuery = (overrides) => {
+    const nextQuery = { ...draftQueryRef.current, ...overrides };
+    draftQueryRef.current = nextQuery;
+    runner.loadAppointments({
+      mode: "replace",
+      query: nextQuery,
+      resetList: true,
+    });
+  };
+
+  const handleFilterChange = (nextStatus) => {
+    if (nextStatus === activeFilter && !runner.hasPendingSearch()) return;
+    setActiveFilter(nextStatus);
+    applyQuery({ activeFilter: nextStatus });
+  };
+
+  const handleDateSelect = (nextDate) => {
+    if (nextDate === selectedDate && !runner.hasPendingSearch()) return;
+    setSelectedDate(nextDate);
+    applyQuery({ selectedDate: nextDate });
+  };
+
   const onDateChange = (event, selected) => {
     setShowDatePicker(false);
 
     if (event.type === "set" && selected) {
-      const year = selected.getFullYear();
-      const month = String(selected.getMonth() + 1).padStart(2, "0");
-      const day = String(selected.getDate()).padStart(2, "0");
-      setSelectedDate(`${year}-${month}-${day}`);
-    } else if (event.type === "dismissed") {
-      setShowDatePicker(false);
+      handleDateSelect(formatDateOnly(selected));
     }
   };
 
-  const handleCancelAppointment = async (appointmentId) => {
-    try {
-      await authApis(user.access_token).patch(
-        endpoint.update_appointment(appointmentId),
-        {
-          status: "CANCELED",
-        },
-      );
-      Alert.alert("Thành công!", "Hủy lịch khám thành công!");
-      handleRefresh();
-    } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
-    }
-  };
+  const handleCancelAppointment = (appointmentId) =>
+    runner.cancelAppointment(appointmentId);
 
-  const loadAppointment = async (isLoadMore = false) => {
-    if (isLoadingRef.current || (!hasMore && isLoadMore) || !user?.access_token)
-      return;
-    isLoadingRef.current = true;
-    if (!refreshing) setLoading(true);
-    try {
-      const statusParam = activeFilter === "ALL" ? "" : activeFilter;
-      const dateParam = selectedDate ? `&start__date=${selectedDate}` : "";
-      const doctorParam = selectedDoctor
-        ? `&doctor_id=${selectedDoctor.id}`
-        : "";
+  const handleRefresh = () => runner.refresh();
 
-      const res = await authApis(user.access_token).get(
-        `${endpoint.appointment}?offset=${offset}&search=${kw}&status=${statusParam}${dateParam}${doctorParam}`,
-      );
-      const newData = res.data.results || [];
-      if (isLoadMore) {
-        setAppointment((prev) => [...prev, ...newData]);
-      } else {
-        setAppointment(newData);
-      }
-      setHasMore(res.data.next !== null && newData.length > 0);
-    } catch (error) {
-      setHasMore(false);
-    } finally {
-      isLoadingRef.current = false;
-      setLoading(false);
-    }
-  };
+  const handleGoToChat = (appointmentId, status) =>
+    runner.goToChat(appointmentId, status);
 
-  const handleRefresh = async () => {
-    setRefreshing(true);
-    setOffset(0);
-    setHasMore(true);
-    await loadAppointment(false);
-    setRefreshing(false);
-  };
+  const openDetail = (item) => runner.openDetail(item);
 
-  useEffect(() => {
-    if (!user) return;
-    setHasMore(true);
-    if (offset === 0) loadAppointment(false);
-    else setOffset(0);
-  }, [user, kw, activeFilter, selectedDate]);
-
-  useEffect(() => {
-    if (!user) return;
-    if (offset > 0) loadAppointment(true);
-  }, [offset, user]);
-
-  const handleGoToChat = async (appointmentId, status) => {
-    try {
-      const response = await authApis(user.access_token).post(
-        endpoint.chat_room(appointmentId),
-      );
-      if (response.status === 201 || response.status === 200) {
-        nav.navigate("ChatStream", { appointmentId, status });
-      }
-    } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
-    }
-  };
-
-  const openDetail = async (item) => {
-    if (item.status !== "COMPLETED") return;
-    setSelectedAppointment(item);
-    setDetailData(null);
-    setDetailModalVisible(true);
-    setLoadingDetail(true);
-    try {
-      const res = await authApis(user.access_token).get(
-        endpoint.appointmentDetails(item.id),
-      );
-      setDetailData(res.data);
-    } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
-    } finally {
-      setLoadingDetail(false);
-    }
-  };
-
-  useEffect(() => {
-    const t = setTimeout(() => setKw(searchTxt), 500);
-    return () => clearTimeout(t);
-  }, [searchTxt]);
-
-  if (!user) {
-    return (
-      <LoginPanel
-        headerTitle="Tài khoản"
-        title="Chào mừng bạn đến với MedConnect"
-        subtitle="Vui lòng đăng nhập hoặc tạo tài khoản để quản lý hồ sơ y tế và đặt lịch khám cùng bác sĩ."
-      />
-    );
-  }
-
-  const renderDetailContent = () => {
-    if (loadingDetail) {
-      return (
-        <View
-          style={{
-            flex: 1,
-            justifyContent: "center",
-            alignItems: "center",
-            paddingVertical: 60,
-          }}
-        >
-          <ActivityIndicator size="large" color="#0066FF" />
-          <Text style={{ marginTop: 12, color: "#6B7280", fontSize: 14 }}>
-            Đang tải chi tiết...
-          </Text>
-        </View>
-      );
-    }
-
-    if (!detailData) return null;
-    const services = detailData.services || [];
-    const medicines = (detailData.prescriptions || []).flatMap(
-      (p) => p.details || [],
-    );
-
-    const totalService = services.reduce(
-      (acc, curr) => acc + curr.quantity * parseFloat(curr.unit_price),
-      0,
-    );
-    const totalMed = medicines.reduce(
-      (acc, curr) => acc + curr.quantity * parseFloat(curr.unit_price),
-      0,
-    );
-    const totalAmount = totalService + totalMed;
-
-    return (
-      <ScrollView
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={Style.modalScroll}
-      >
-        {(detailData.diagnosis || detailData.symptoms || detailData.reason) && (
-          <View style={Style.sectionCard}>
-            <View style={Style.sectionHeader}>
-              <View style={[Style.iconBox, { backgroundColor: "#FCE7F3" }]}>
-                <MaterialCommunityIcons
-                  name="clipboard-pulse-outline"
-                  size={20}
-                  color="#DB2777"
-                />
-              </View>
-              <Text style={Style.sectionTitle}>Thông tin khám</Text>
-            </View>
-            <View style={{ padding: 16 }}>
-              {detailData.reason ? (
-                <Text
-                  style={{ fontSize: 14, color: "#374151", marginBottom: 6 }}
-                >
-                  <Text style={{ fontWeight: "700" }}>Lý do khám: </Text>
-                  {detailData.reason}
-                </Text>
-              ) : null}
-              {detailData.symptoms ? (
-                <Text
-                  style={{ fontSize: 14, color: "#374151", marginBottom: 6 }}
-                >
-                  <Text style={{ fontWeight: "700" }}>Triệu chứng: </Text>
-                  {detailData.symptoms}
-                </Text>
-              ) : null}
-              {detailData.diagnosis ? (
-                <Text style={{ fontSize: 14, color: "#374151" }}>
-                  <Text style={{ fontWeight: "700" }}>Chẩn đoán: </Text>
-                  {detailData.diagnosis.name}
-                </Text>
-              ) : null}
-            </View>
-          </View>
-        )}
-
-        {services.length > 0 && (
-          <View style={Style.sectionCard}>
-            <View style={Style.sectionHeader}>
-              <View style={[Style.iconBox, { backgroundColor: "#F3E8FF" }]}>
-                <MaterialCommunityIcons
-                  name="flask-outline"
-                  size={20}
-                  color="#9333EA"
-                />
-              </View>
-              <Text style={Style.sectionTitle}>Dịch vụ y tế</Text>
-            </View>
-            <View style={Style.itemList}>
-              {services.map((svc, idx) => {
-                const lineTotal = svc.quantity * parseFloat(svc.unit_price);
-                return (
-                  <View key={`svc-${idx}`} style={Style.itemRow}>
-                    <View style={Style.itemLeft}>
-                      <View style={Style.bulletPoint} />
-                      <View style={{ flex: 1 }}>
-                        <Text style={Style.itemName}>{svc.service?.name}</Text>
-                        <Text
-                          style={{
-                            fontSize: 12,
-                            color: "#9CA3AF",
-                            marginTop: 2,
-                          }}
-                        >
-                          SL: {svc.quantity} × {fmt(parseFloat(svc.unit_price))}
-                        </Text>
-                      </View>
-                    </View>
-                    <Text style={Style.itemPrice}>{fmt(lineTotal)}</Text>
-                  </View>
-                );
-              })}
-            </View>
-          </View>
-        )}
-
-        {medicines.length > 0 && (
-          <View style={Style.sectionCard}>
-            <View style={Style.sectionHeader}>
-              <View style={[Style.iconBox, { backgroundColor: "#E8FBF4" }]}>
-                <MaterialCommunityIcons name="pill" size={20} color="#00D084" />
-              </View>
-              <Text style={Style.sectionTitle}>Đơn thuốc</Text>
-            </View>
-            <View style={Style.itemList}>
-              {medicines.map((med, idx) => {
-                const lineTotal = med.quantity * parseFloat(med.unit_price);
-                return (
-                  <View key={`med-${idx}`} style={Style.itemRow}>
-                    <View style={Style.itemLeft}>
-                      <View style={Style.bulletPoint} />
-                      <View style={{ flex: 1 }}>
-                        <Text style={Style.itemName}>
-                          {med.medicine?.name}{" "}
-                          <Text style={Style.itemQty}>×{med.quantity}</Text>
-                        </Text>
-                        <Text
-                          style={{
-                            fontSize: 12,
-                            color: "#9CA3AF",
-                            marginTop: 2,
-                          }}
-                        >
-                          {med.dose} liều/lần, {med.frequency} lần/ngày (trong{" "}
-                          {med.duration_day} ngày)
-                        </Text>
-                        {med.instruction && (
-                          <View
-                            style={[Style.instructionBadge, { marginTop: 6 }]}
-                          >
-                            <Text style={Style.instructionText}>
-                              {getInstructionLabel(med.instruction)}
-                            </Text>
-                          </View>
-                        )}
-                      </View>
-                    </View>
-                    <Text style={Style.itemPrice}>{fmt(lineTotal)}</Text>
-                  </View>
-                );
-              })}
-            </View>
-          </View>
-        )}
-
-        <View style={Style.receiptCard}>
-          <Text style={Style.receiptTitle}>Tổng quan thanh toán</Text>
-          <View style={Style.receiptRowTotal}>
-            <Text style={Style.receiptTotalLabel}>Tổng cộng</Text>
-            <Text style={Style.receiptTotalAmount}>{fmt(totalAmount)}</Text>
-          </View>
-        </View>
-      </ScrollView>
-    );
-  };
+  const closeDetail = () => runner.closeDetail();
 
   return (
     <SafeAreaView style={Style.container}>
@@ -424,7 +161,7 @@ const AllAppointmentTab = () => {
             placeholder="Tên bác sĩ, triệu chứng, tên bệnh"
             placeholderTextColor="#9CA3AF"
             value={searchTxt}
-            onChangeText={setSearchTxt}
+            onChangeText={handleSearchChange}
           />
         </View>
         {!isDoctorMode && (
@@ -469,7 +206,7 @@ const AllAppointmentTab = () => {
                 </TouchableOpacity>
                 {selectedDate && (
                   <TouchableOpacity
-                    onPress={() => setSelectedDate(null)}
+                    onPress={() => handleDateSelect(null)}
                     style={{ padding: 4 }}
                   >
                     <Feather name="x-circle" size={16} color="#0066FF" />
@@ -490,7 +227,7 @@ const AllAppointmentTab = () => {
                       Style.statusChip,
                       activeFilter === status && Style.statusChipActive,
                     ]}
-                    onPress={() => setActiveFilter(status)}
+                    onPress={() => handleFilterChange(status)}
                   >
                     <Text
                       style={[
@@ -511,19 +248,17 @@ const AllAppointmentTab = () => {
       </View>
 
       <FlatList
-        data={appointment}
+        data={appointments}
         keyExtractor={(item, index) =>
-          item.id ? item.id.toString() : index.toString()
+          item.id != null ? item.id.toString() : index.toString()
         }
         contentContainerStyle={Style.scrollContent}
         showsVerticalScrollIndicator={false}
         refreshing={refreshing}
         onRefresh={handleRefresh}
-        onEndReached={() => {
-          if (!loading && hasMore) setOffset((prev) => prev + 8);
-        }}
+        onEndReached={() => runner.loadAppointments({ mode: "append" })}
         onEndReachedThreshold={0.3}
-        ListFooterComponent={() =>
+        ListFooterComponent={
           loading && !refreshing ? (
             <View style={{ paddingVertical: 20 }}>
               <ActivityIndicator size="small" color="#0066FF" />
@@ -532,154 +267,56 @@ const AllAppointmentTab = () => {
             <View style={{ height: 40 }} />
           )
         }
-        renderItem={({ item }) => {
-          const statusConfig = getStatusConfig(item.status);
-          const { date, time } = formatDateTime(item.start);
-
-          return (
-            <TouchableOpacity
-              style={Style.appointmentCard}
-              activeOpacity={item.status === "COMPLETED" ? 0.7 : 1}
-              onPress={() => openDetail(item)}
-            >
-              <View style={Style.cardTop}>
-                <View style={Style.doctorInfoRow}>
-                  <View style={Style.avatarPlaceholder}>
-                    <Feather name="user" size={20} color="#9CA3AF" />
-                  </View>
-                  <View style={Style.doctorInfo}>
-                    <Text style={Style.doctorName}>
-                      {item.doctor_info
-                        ? `${item.doctor_info.first_name} ${item.doctor_info.last_name}`
-                        : `Bác sĩ ID: ${item.doctor}`}
-                    </Text>
-                    <Text style={Style.doctorSpec}>
-                      {item.reason || "Không rõ lý do khám"}
-                    </Text>
-                  </View>
-                </View>
-                <View
-                  style={[
-                    Style.statusBadge,
-                    { backgroundColor: statusConfig.bg },
-                  ]}
-                >
-                  <Text
-                    style={[Style.statusText, { color: statusConfig.text }]}
-                  >
-                    {statusConfig.label}
-                  </Text>
-                </View>
-              </View>
-
-              <View style={Style.cardMiddle}>
-                <View style={Style.dateTimeBox}>
-                  <Feather name="calendar" size={16} color="#6B7280" />
-                  <Text style={Style.dateTimeText}>{date}</Text>
-                </View>
-                <View style={Style.dateTimeBox}>
-                  <Feather name="clock" size={16} color="#6B7280" />
-                  <Text style={Style.dateTimeText}>{time}</Text>
-                </View>
-              </View>
-
-              <View style={[Style.cardBottom, { gap: 10 }]}>
-                {(item.status === "SCHEDULED" || item.status === "PENDING") && (
-                  <TouchableOpacity
-                    onPress={() => handleGoToChat(item.id, item.status)}
-                    style={[
-                      Style.actionBtnPrimary,
-                      item.status === "PENDING" && {
-                        backgroundColor: "#FF9800",
-                      },
-                    ]}
-                    activeOpacity={0.8}
-                  >
-                    <MaterialCommunityIcons
-                      name={
-                        item.status === "PENDING" ? "chat-processing" : "video"
-                      }
-                      size={20}
-                      color="#FFFFFF"
-                    />
-                    <Text style={Style.actionBtnPrimaryText}>
-                      {item.status === "PENDING"
-                        ? "Vào phòng khám"
-                        : "Bắt đầu khám"}
-                    </Text>
-                  </TouchableOpacity>
-                )}
-                {item.status === "COMPLETED" && (
-                  <View style={Style.completedActions}>
-                    <TouchableOpacity
-                      style={Style.actionBtnOutline}
-                      onPress={() => openDetail(item)}
-                    >
-                      <Text style={Style.actionBtnOutlineText}>
-                        Xem chi tiết
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                )}
-                {item.status === "SCHEDULED" && !isDoctorMode && (
-                  <View style={Style.completedActions}>
-                    <TouchableOpacity
-                      style={[
-                        Style.actionBtnOutline,
-                        { backgroundColor: "#e83232", borderColor: "#e83232" },
-                      ]}
-                      onPress={() => handleCancelAppointment(item.id)}
-                    >
-                      <Text
-                        style={[Style.actionBtnOutlineText, { color: "white" }]}
-                      >
-                        Hủy lịch khám
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                )}
-              </View>
-            </TouchableOpacity>
-          );
-        }}
+        renderItem={({ item }) => (
+          <AppointmentCard
+            item={item}
+            isDoctorMode={isDoctorMode}
+            currentUserId={user?.id}
+            onOpenDetail={openDetail}
+            onGoToChat={handleGoToChat}
+            onCancel={handleCancelAppointment}
+          />
+        )}
       />
 
       {showDatePicker && (
         <DateTimePicker
-          value={selectedDate ? new Date(selectedDate) : new Date()}
+          value={parseDateOnly(selectedDate) || new Date()}
           mode="date"
           display="default"
           onChange={onDateChange}
         />
       )}
 
-      <Modal
+      <AppointmentDetailModal
         visible={detailModalVisible}
-        animationType="slide"
-        transparent={true}
-      >
-        <View style={Style.modalOverlay}>
-          <View style={Style.modalContent}>
-            <View style={Style.modalHeader}>
-              <View>
-                <Text style={Style.modalTitle}>Chi tiết hồ sơ</Text>
-                <Text style={Style.modalSubTitle}>
-                  Mã lịch khám: #{selectedAppointment?.id}
-                </Text>
-              </View>
-              <TouchableOpacity
-                style={Style.closeBtn}
-                onPress={() => setDetailModalVisible(false)}
-              >
-                <Feather name="x" size={22} color="#6B7280" />
-              </TouchableOpacity>
-            </View>
-            {renderDetailContent()}
-          </View>
-        </View>
-      </Modal>
+        selectedAppointment={selectedAppointment}
+        detailData={detailData}
+        loadingDetail={loadingDetail}
+        isDoctorMode={isDoctorMode}
+        currentUserId={user?.id}
+        onClose={closeDetail}
+      />
     </SafeAreaView>
   );
+};
+
+const AllAppointmentTab = () => {
+  const [user] = useContext(UserContext);
+  const sessionRef = useRef({ identity: null, token: null, seq: 0, key: null });
+  sessionRef.current = resolveSession(sessionRef.current, user);
+
+  if (!user) {
+    return (
+      <LoginPanel
+        headerTitle="Tài khoản"
+        title="Chào mừng bạn đến với MedConnect"
+        subtitle="Vui lòng đăng nhập hoặc tạo tài khoản để quản lý hồ sơ y tế và đặt lịch khám cùng bác sĩ."
+      />
+    );
+  }
+
+  return <AllAppointmentTabSession key={sessionRef.current.key} user={user} />;
 };
 
 export default AllAppointmentTab;

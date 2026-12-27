@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -18,32 +18,33 @@ import { useNavigation } from "@react-navigation/native";
 import { UserContext } from "../../../../contexts/UserContext";
 import { authApis, endpoint } from "../../../../configs/Apis";
 import DateTimePicker from "@react-native-community/datetimepicker";
+import { formatDateOnly, parseDateOnly } from "../../../../helpers/DateTime";
 import LoadingModal from "../../../../components/LoadingModel/LoadingModel";
 import LoginPanel from "../../../../components/LoginPanel/LoginPanel";
 import { unregisterDevice } from "../../../../configs/FCMService";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import {
+  createPatientProfileRunner,
+  INITIAL_PROFILE_FORM,
+  PROFILE_STATUS,
+} from "../../../../helpers/PatientProfileState";
+import { clearUserSession } from "../../../../configs/SessionStore";
 
 const PatientProfileTab = () => {
   const nav = useNavigation();
 
-  const [hasProfile, setHasProfile] = useState(false);
+  const [profileStatus, setProfileStatus] = useState(PROFILE_STATUS.IDLE);
+  const [profileErrorMessage, setProfileErrorMessage] = useState(null);
   const [isEditing, setIsEditing] = useState(false);
 
   const [user, dispatch] = useContext(UserContext);
   const [loading, setLoading] = useState(false);
 
-  const initialFormData = {
-    dob: "",
-    gender: "MALE",
-    blood_type: "",
-    height: "",
-    weight: "",
-    allergies: "",
-    chronic_diseases: "",
-    address: "",
-  };
+  const hasProfile = profileStatus === PROFILE_STATUS.READY;
+  const userToken = user?.access_token ?? null;
+  const userRef = useRef(user);
+  userRef.current = user;
 
-  const [formData, setFormData] = useState(initialFormData);
+  const [formData, setFormData] = useState(INITIAL_PROFILE_FORM);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [showBloodTypeModal, setShowBloodTypeModal] = useState(false);
   const bloodTypes = ["A", "B", "AB", "O"];
@@ -53,95 +54,69 @@ const PatientProfileTab = () => {
     { id: "FEMALE", label: "Nữ" },
   ];
 
+  const runnerRef = useRef(null);
+
   const handleDateChange = (event, selectedDate) => {
     setShowDatePicker(false);
     if (selectedDate) {
-      const year = selectedDate.getFullYear();
-      const month = String(selectedDate.getMonth() + 1).padStart(2, "0");
-      const day = String(selectedDate.getDate()).padStart(2, "0");
-      setFormData({ ...formData, dob: `${year}-${month}-${day}` });
-    }
-  };
-
-  const fetchData = async () => {
-    if (!user || !user.access_token) {
-      setHasProfile(false);
-      setFormData(initialFormData);
-      return;
-    }
-
-    try {
-      setLoading(true);
-      const profileRes = await authApis(user.access_token).get(
-        endpoint.patient_profile,
-      );
-
-      if (profileRes.data && profileRes.data.active) {
-        setHasProfile(true);
-        setFormData({
-          dob: profileRes.data.dob || "",
-          gender: profileRes.data.gender || "MALE",
-          blood_type: profileRes.data.blood_type || "",
-          height: profileRes.data.height
-            ? profileRes.data.height.toString()
-            : "",
-          weight: profileRes.data.weight
-            ? profileRes.data.weight.toString()
-            : "",
-          allergies: profileRes.data.allergies || "",
-          chronic_diseases: profileRes.data.chronic_diseases || "",
-          address: profileRes.data.address || "",
-        });
-      }
-    } catch (err) {
-      setHasProfile(false);
-      setFormData(initialFormData);
-    } finally {
-      setLoading(false);
+      setFormData({ ...formData, dob: formatDateOnly(selectedDate) });
     }
   };
 
   useEffect(() => {
-    fetchData();
-  }, [user]);
+    runnerRef.current?.dispose();
+
+    const runner = createPatientProfileRunner({
+      getToken: () => userRef.current?.access_token,
+      createAuthApi: authApis,
+      endpoint: endpoint.patient_profile,
+      onAlert: (title, message) => Alert.alert(title, message),
+      onStatePatch: (patch) => {
+        if ("status" in patch) {
+          setProfileStatus(patch.status);
+          if (patch.status === PROFILE_STATUS.UNAUTHORIZED) {
+            setIsEditing(false);
+          }
+        }
+        if ("formData" in patch) {
+          setFormData(patch.formData);
+        }
+        if ("loading" in patch) {
+          setLoading(patch.loading);
+        }
+        if ("errorMessage" in patch) {
+          setProfileErrorMessage(patch.errorMessage);
+        }
+      },
+    });
+    runnerRef.current = runner;
+    setIsEditing(false);
+
+    if (!userToken) {
+      setProfileStatus(PROFILE_STATUS.IDLE);
+      setProfileErrorMessage(null);
+      setFormData(INITIAL_PROFILE_FORM);
+      setLoading(false);
+      return () => {
+        runner.dispose();
+      };
+    }
+
+    runner.loadProfile();
+
+    return () => {
+      runner.dispose();
+    };
+  }, [userToken]);
+
+  const handleRetryProfile = () => {
+    runnerRef.current?.loadProfile();
+  };
 
   const handleSave = async () => {
-    try {
-      setLoading(true);
-
-      const payload = {
-        dob: formData.dob.trim() || null,
-        gender: formData.gender,
-        blood_type: formData.blood_type.trim() || null,
-        height: formData.height ? parseInt(formData.height) : null,
-        weight: formData.weight ? parseFloat(formData.weight) : null,
-        allergies: formData.allergies.trim() || null,
-        chronic_diseases: formData.chronic_diseases.trim() || null,
-        address: formData.address.trim() || null,
-      };
-
-      if (hasProfile) {
-        await authApis(user.access_token).patch(
-          endpoint.patient_profile,
-          payload,
-        );
-      } else {
-        await authApis(user.access_token).post(
-          endpoint.patient_profile,
-          payload,
-        );
-      }
-
-      setHasProfile(true);
+    const result = await runnerRef.current?.saveProfile(formData);
+    if (result?.ok) {
       setIsEditing(false);
-    } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -234,7 +209,7 @@ const PatientProfileTab = () => {
 
                   {showDatePicker && (
                     <DateTimePicker
-                      value={formData.dob ? new Date(formData.dob) : new Date()}
+                      value={parseDateOnly(formData.dob) || new Date()}
                       mode="date"
                       display="default"
                       maximumDate={new Date()}
@@ -474,7 +449,50 @@ const PatientProfileTab = () => {
         </View>
 
         <View style={Style.mainContent}>
-          {!hasProfile ? (
+          {profileStatus === PROFILE_STATUS.ERROR ? (
+            <View style={Style.missingProfileCard}>
+              <View style={Style.missingProfileHeader}>
+                <View style={Style.warningIconBg}>
+                  <Feather name="wifi-off" size={24} color="#E11D48" />
+                </View>
+                <Text style={Style.missingProfileTitle}>
+                  Không thể tải hồ sơ y tế
+                </Text>
+              </View>
+              <Text style={Style.missingProfileDesc}>
+                {profileErrorMessage ||
+                  "Đã xảy ra lỗi khi tải hồ sơ bệnh nhân. Vui lòng thử lại."}
+              </Text>
+              <TouchableOpacity
+                style={Style.createProfileBtn}
+                onPress={handleRetryProfile}
+              >
+                <Feather name="refresh-cw" size={18} color="#FFFFFF" />
+                <Text style={Style.createProfileBtnText}>Thử lại</Text>
+              </TouchableOpacity>
+            </View>
+          ) : profileStatus === PROFILE_STATUS.UNAUTHORIZED ? (
+            <View style={Style.missingProfileCard}>
+              <View style={Style.missingProfileHeader}>
+                <View style={Style.warningIconBg}>
+                  <Feather name="lock" size={24} color="#E11D48" />
+                </View>
+                <Text style={Style.missingProfileTitle}>
+                  Phiên đăng nhập đã hết hạn
+                </Text>
+              </View>
+              <Text style={Style.missingProfileDesc}>
+                Vui lòng đăng nhập lại để xem và cập nhật hồ sơ bệnh nhân.
+              </Text>
+              <TouchableOpacity
+                style={Style.createProfileBtn}
+                onPress={() => nav.navigate("Login")}
+              >
+                <Feather name="log-in" size={18} color="#FFFFFF" />
+                <Text style={Style.createProfileBtnText}>Đăng nhập lại</Text>
+              </TouchableOpacity>
+            </View>
+          ) : profileStatus === PROFILE_STATUS.MISSING ? (
             <View style={Style.missingProfileCard}>
               <View style={Style.missingProfileHeader}>
                 <View style={Style.warningIconBg}>
@@ -502,7 +520,7 @@ const PatientProfileTab = () => {
                 </Text>
               </TouchableOpacity>
             </View>
-          ) : (
+          ) : profileStatus === PROFILE_STATUS.READY ? (
             <View style={Style.profileDataCard}>
               <View style={Style.profileDataHeader}>
                 <Text style={Style.profileDataTitle}>Hồ sơ bệnh nhân</Text>
@@ -563,14 +581,14 @@ const PatientProfileTab = () => {
                 </Text>
               </View>
             </View>
-          )}
+          ) : null}
 
           <View style={Style.menuList}>
             <TouchableOpacity
               style={Style.menuItem}
               onPress={async () => {
                 await unregisterDevice();
-                await AsyncStorage.removeItem("user");
+                await clearUserSession();
                 dispatch({
                   type: "LOGOUT",
                 });

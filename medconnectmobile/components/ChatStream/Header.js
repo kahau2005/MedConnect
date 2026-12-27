@@ -18,12 +18,19 @@ const Header = ({
       headerShadowVisible: true,
       headerStyle: { backgroundColor: "#FFFFFF" },
       headerTitleAlign: "start",
-      headerTitle: () => (
-        <View style={styles.headerTitleContainer}>
-          <Text style={styles.headerTitle}>Lịch khám #{appointmentId}</Text>
-          <Text style={styles.headerSubtitle}>Trực tuyến</Text>
-        </View>
-      ),
+      headerTitle: () =>
+        isDevDoctor ? (
+          <View style={styles.headerTitleContainer}>
+            <Text
+              style={styles.headerTitle}
+              numberOfLines={1}
+              ellipsizeMode="tail"
+            >
+              Khám #{appointmentId}
+            </Text>
+            <Text style={styles.headerSubtitle}>Trực tuyến</Text>
+          </View>
+        ) : null,
       headerLeft: () => (
         <TouchableOpacity
           onPress={() => nav.goBack()}

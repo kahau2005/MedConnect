@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from cloudinary.models import CloudinaryField
 from django.contrib.auth.models import AbstractUser
 from django.db import models
@@ -19,8 +21,8 @@ class User(AbstractUser, BaseModel):
         ADMIN = "ADMIN"
 
     active = None
-    date_joined = None
-    last_login = None
+    date_joined = None  # ty: ignore[invalid-assignment]
+    last_login = None  # ty: ignore[invalid-assignment]
     is_staff = models.BooleanField(default=False, editable=False)
     role = models.CharField(
         max_length=20, choices=UserRole.choices, default=UserRole.PATIENT
@@ -41,7 +43,7 @@ class PatientProfile(BaseModel):
         A = "A"
         B = "B"
         AB = "AB"
-        O = "O"
+        O = "O"  # noqa: E741
 
     user = models.OneToOneField(
         User, on_delete=models.PROTECT, primary_key=True, related_name="patient_profile"
@@ -54,6 +56,14 @@ class PatientProfile(BaseModel):
     chronic_diseases = models.TextField(null=True, blank=True)
     blood_type = models.CharField(max_length=2, choices=BloodType.choices, null=True)
     address = models.TextField(null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["active", "gender", "dob"],
+                name="idx_pat_active_gender_dob",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.user.first_name} {self.user.last_name}"
@@ -82,10 +92,18 @@ class Doctor(models.Model):
 
 
 class DoctorSchedule(BaseModel):
-    doctor = models.ForeignKey(Doctor, on_delete=models.PROTECT)
+    doctor = models.ForeignKey(Doctor, on_delete=models.PROTECT, db_index=False)
     start_time = models.DateTimeField(null=False)
     hours = models.IntegerField(default=1)
     duration = models.IntegerField(default=15)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["doctor", "active", "start_time"],
+                name="idx_docsched_doc_act_start",
+            ),
+        ]
 
 
 class Disease(BaseModel):
@@ -102,9 +120,12 @@ class Appointment(BaseModel):
         COMPLETED = "COMPLETED"
         CANCELED = "CANCELED"
 
-    user = models.ForeignKey(User, on_delete=models.PROTECT)
+    user = models.ForeignKey(User, on_delete=models.PROTECT, db_index=False)
     doctor = models.ForeignKey(
-        Doctor, on_delete=models.PROTECT, related_name="doctor_appointments"
+        Doctor,
+        on_delete=models.PROTECT,
+        related_name="doctor_appointments",
+        db_index=False,
     )
     status = models.CharField(
         max_length=20,
@@ -112,9 +133,31 @@ class Appointment(BaseModel):
         default=AppointmentStatus.SCHEDULED,
     )
     start = models.DateTimeField()
+    end = models.DateTimeField()
     reason = models.TextField(null=True, blank=True)
     symptoms = models.TextField(null=True, blank=True)
     diagnosis = models.ForeignKey(Disease, on_delete=models.PROTECT, default=1)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["active", "status", "start"],
+                name="idx_appt_active_status_start",
+            ),
+            models.Index(
+                fields=["doctor", "active", "status", "start", "end"],
+                name="idx_appt_doc_act_stat_start",
+            ),
+            models.Index(
+                fields=["user", "active", "status", "start", "end"],
+                name="idx_appt_user_active_start",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.end is None and self.start is not None:
+            self.end = self.start + timedelta(minutes=15)
+        super().save(*args, **kwargs)
 
 
 class Review(BaseModel):
@@ -131,12 +174,22 @@ class Prescription(BaseModel):
         PAID = "PAID"
         DISPENSED = "DISPENSED"
 
-    appointment = models.ForeignKey(Appointment, on_delete=models.PROTECT)
+    appointment = models.ForeignKey(
+        Appointment, on_delete=models.PROTECT, db_index=False
+    )
     status = models.CharField(
         max_length=20,
         choices=PrescriptionStatus.choices,
         default=PrescriptionStatus.PENDING,
     )
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["appointment", "active", "status"],
+                name="idx_presc_appt_act_stat",
+            ),
+        ]
 
 
 class PrescriptionDetail(BaseModel):
@@ -145,7 +198,10 @@ class PrescriptionDetail(BaseModel):
         AFTER_MEAL = "AFTER_MEAL"
 
     prescription = models.ForeignKey(
-        Prescription, on_delete=models.PROTECT, related_name="details"
+        Prescription,
+        on_delete=models.PROTECT,
+        related_name="details",
+        db_index=False,
     )
     medicine = models.ForeignKey("Medicine", on_delete=models.PROTECT, default=1)
     quantity = models.IntegerField(null=False, default=1)
@@ -156,6 +212,14 @@ class PrescriptionDetail(BaseModel):
     instruction = models.CharField(
         null=True, max_length=20, choices=Instruction.choices
     )
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["prescription", "active", "medicine"],
+                name="idx_pdet_presc_act_med",
+            ),
+        ]
 
 
 class MedicineCategory(BaseModel):
@@ -175,6 +239,12 @@ class Medicine(BaseModel):
     unit = models.CharField(max_length=50)
     expired = models.DateField()
 
+    class Meta:
+        indexes = [
+            models.Index(fields=["active", "stock"], name="idx_med_active_stock"),
+            models.Index(fields=["active", "expired"], name="idx_med_active_expired"),
+        ]
+
     def __str__(self):
         return self.name
 
@@ -191,11 +261,26 @@ class Service(BaseModel):
 
 class AppointmentService(BaseModel):
     appointment = models.ForeignKey(
-        Appointment, on_delete=models.PROTECT, related_name="services"
+        Appointment,
+        on_delete=models.PROTECT,
+        related_name="services",
+        db_index=False,
     )
-    service = models.ForeignKey(Service, on_delete=models.PROTECT)
+    service = models.ForeignKey(Service, on_delete=models.PROTECT, db_index=False)
     quantity = models.IntegerField()
     unit_price = models.DecimalField(max_digits=10, decimal_places=2)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["appointment", "active", "service"],
+                name="idx_appsvc_appt_act_svc",
+            ),
+            models.Index(
+                fields=["service", "active"],
+                name="idx_appsvc_svc_active",
+            ),
+        ]
 
 
 class TestResult(BaseModel):
@@ -234,6 +319,15 @@ class Payment(BaseModel):
     total_amount = models.DecimalField(null=False, max_digits=10, decimal_places=2)
     app_trans_id = models.CharField(max_length=255, null=True, blank=True, unique=True)
     zp_trans_id = models.CharField(max_length=255, null=True, blank=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["active", "status", "paid_at", "total_amount"],
+                name="idx_pay_act_stat_paid_amt",
+            ),
+        ]
 
 
 class FCMDevice(BaseModel):
@@ -253,8 +347,16 @@ class MedicineAlert(BaseModel):
     medicine = models.ForeignKey(
         Medicine, on_delete=models.CASCADE, related_name="alerts"
     )
-    alert_type = models.CharField(max_length=20, choices=AlertType)
+    alert_type = models.CharField(max_length=20, choices=AlertType.choices)
     message = models.TextField()
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["active", "alert_type", "medicine"],
+                name="idx_medalert_act_type_med",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.get_alert_type_display()} - {self.medicine.name}"

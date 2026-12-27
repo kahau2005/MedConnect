@@ -17,6 +17,7 @@ import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import { modalStyles, medicineStyles as styles } from "./Style";
 import { UserContext } from "../../contexts/UserContext";
 import { authApis, endpoint } from "../../configs/Apis";
+import { extractApiErrorMessage } from "../../helpers/ApiError";
 
 const MedicineSearchModal = ({
   visible,
@@ -65,12 +66,7 @@ const MedicineSearchModal = ({
       );
       setCategories([{ id: "ALL", name: "Tất cả" }, ...(resCats.data || [])]);
     } catch (error) {
-      const errData = error?.response?.data?.err;
-
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
+      Alert.alert("Lỗi", extractApiErrorMessage(error));
     }
   };
 
@@ -110,11 +106,7 @@ const MedicineSearchModal = ({
 
       setHasMore(resMeds.data.next !== null);
     } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
+      Alert.alert("Lỗi", extractApiErrorMessage(error));
     } finally {
       setLoading(false);
     }
@@ -140,11 +132,7 @@ const MedicineSearchModal = ({
               );
               setSelectedPrescription(res.data);
             } catch (error) {
-              const errData = error?.response?.data?.err;
-              const errorMessage = Array.isArray(errData)
-                ? errData[0]
-                : errData || "Không xác định!";
-              Alert.alert("Lỗi", errorMessage);
+              Alert.alert("Lỗi", extractApiErrorMessage(error));
             } finally {
               setLoading(false);
             }

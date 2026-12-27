@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useContext } from "react";
+import React, { useState, useEffect, useContext, useRef } from "react";
 import {
   View,
   Text,
@@ -12,6 +12,7 @@ import { Feather, MaterialCommunityIcons } from "@expo/vector-icons";
 import { modalStyles, medicineStyles } from "./Style";
 import { UserContext } from "../../contexts/UserContext";
 import { authApis, endpoint } from "../../configs/Apis";
+import { extractApiErrorMessage } from "../../helpers/MedicineForm";
 
 const PrescriptionListModal = ({
   visible,
@@ -22,45 +23,63 @@ const PrescriptionListModal = ({
   const [user] = useContext(UserContext);
   const [prescriptions, setPrescriptions] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(null);
+  const requestSeqRef = useRef(0);
 
   useEffect(() => {
-    if (visible && user) fetchPrescriptions();
-  }, [visible]);
+    if (visible && user) {
+      fetchPrescriptions();
+    } else {
+      requestSeqRef.current += 1;
+      setPrescriptions([]);
+      setLoadError(null);
+      setLoading(false);
+    }
+    return () => {
+      requestSeqRef.current += 1;
+    };
+  }, [visible, appointmentId]);
 
   const fetchPrescriptions = async () => {
+    const reqId = ++requestSeqRef.current;
+    setPrescriptions([]);
+    setLoadError(null);
+    setLoading(true);
     try {
-      setLoading(true);
       const res = await authApis(user.access_token).get(
         endpoint.prescription(appointmentId),
       );
-      setPrescriptions(res.data);
+      if (reqId !== requestSeqRef.current) return;
+      setPrescriptions(Array.isArray(res.data) ? res.data : []);
     } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
+      if (reqId !== requestSeqRef.current) return;
+      const errorMessage = extractApiErrorMessage(
+        error,
+        "Không thể tải danh sách đơn thuốc.",
+      );
+      setLoadError(errorMessage);
       Alert.alert("Lỗi", errorMessage);
     } finally {
-      setLoading(false);
+      if (reqId === requestSeqRef.current) setLoading(false);
     }
   };
 
   const handleCreatePrescription = async () => {
+    if (loading) return;
+    const reqId = requestSeqRef.current;
     try {
       setLoading(true);
       const res = await authApis(user.access_token).post(
         endpoint.prescription(appointmentId),
       );
+      if (reqId !== requestSeqRef.current) return;
       setPrescriptions((prev) => [res.data, ...prev]);
       onSelectPrescription(res.data);
     } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
+      if (reqId !== requestSeqRef.current) return;
+      Alert.alert("Lỗi", extractApiErrorMessage(error));
     } finally {
-      setLoading(false);
+      if (reqId === requestSeqRef.current) setLoading(false);
     }
   };
 
@@ -91,12 +110,39 @@ const PrescriptionListModal = ({
             </TouchableOpacity>
           </View>
 
-          {loading && prescriptions.length === 0 ? (
+          {loading ? (
             <ActivityIndicator
               size="large"
               color="#0066FF"
               style={{ marginTop: 50 }}
             />
+          ) : loadError ? (
+            <View
+              style={{
+                paddingHorizontal: 20,
+                paddingTop: 24,
+                alignItems: "center",
+              }}
+            >
+              <Text
+                style={{
+                  color: "#991B1B",
+                  textAlign: "center",
+                  marginBottom: 14,
+                }}
+              >
+                Không thể tải danh sách đơn thuốc: {loadError}
+              </Text>
+              <TouchableOpacity
+                style={[
+                  modalStyles.submitBtn,
+                  { paddingHorizontal: 24, marginTop: 0 },
+                ]}
+                onPress={fetchPrescriptions}
+              >
+                <Text style={modalStyles.submitBtnText}>Thử lại</Text>
+              </TouchableOpacity>
+            </View>
           ) : (
             <ScrollView
               contentContainerStyle={{
@@ -108,6 +154,7 @@ const PrescriptionListModal = ({
                 <TouchableOpacity
                   key={item.id}
                   style={medicineStyles.prescriptionCard}
+                  disabled={loading || Boolean(loadError)}
                   onPress={() => onSelectPrescription(item)}
                 >
                   <View style={{ flex: 1 }}>

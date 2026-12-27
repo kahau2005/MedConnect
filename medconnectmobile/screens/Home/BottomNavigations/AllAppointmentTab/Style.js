@@ -58,7 +58,12 @@ export default StyleSheet.create({
     borderRadius: 8,
     paddingVertical: 8,
   },
-  dropdownText: { fontSize: 13, color: "#4B5563", fontWeight: "500", marginLeft: 4 },
+  dropdownText: {
+    fontSize: 13,
+    color: "#4B5563",
+    fontWeight: "500",
+    marginLeft: 4,
+  },
   statusScroll: { marginTop: 12, flexDirection: "row" },
   statusChip: {
     paddingHorizontal: 16,
@@ -320,6 +325,38 @@ export default StyleSheet.create({
   itemResultHighlight: {
     color: "#111827",
     fontWeight: "600",
+  },
+  testResultBox: {
+    marginTop: 8,
+    padding: 10,
+    borderRadius: 8,
+    backgroundColor: "#F9FAFB",
+    borderWidth: 1,
+    borderColor: "#E5E7EB",
+  },
+  testResultType: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#374151",
+    marginBottom: 4,
+  },
+  testResultIndicator: {
+    fontSize: 12,
+    color: "#4B5563",
+    lineHeight: 18,
+  },
+  testResultConclusion: {
+    fontSize: 12,
+    fontWeight: "500",
+    color: "#111827",
+    marginTop: 4,
+    lineHeight: 18,
+  },
+  testResultEmpty: {
+    fontSize: 12,
+    fontStyle: "italic",
+    color: "#9CA3AF",
+    marginTop: 6,
   },
   instructionBadge: {
     backgroundColor: "#F3F4F6",

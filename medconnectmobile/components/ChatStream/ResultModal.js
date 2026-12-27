@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useContext } from "react";
+import React, { useState, useEffect, useContext, useRef } from "react";
 import {
   View,
   Text,
@@ -16,6 +16,12 @@ import { Feather, MaterialCommunityIcons } from "@expo/vector-icons";
 import { modalStyles as styles } from "./Style";
 import { UserContext } from "../../contexts/UserContext";
 import { authApis, endpoint } from "../../configs/Apis";
+import { extractApiErrorMessage } from "../../helpers/MedicineForm";
+import {
+  buildTestResultPayload,
+  parseTestResultRows,
+  validateTestResultRows,
+} from "../../helpers/TestResultForm";
 
 const RESULT_TYPES = [
   { id: "BLOOD", name: "Xét nghiệm máu" },
@@ -24,6 +30,12 @@ const RESULT_TYPES = [
   { id: "ULTRASOUND", name: "Siêu âm" },
   { id: "OTHER", name: "Khác" },
 ];
+
+const createEmptyRow = () => ({
+  id: `${Date.now()}-${Math.random()}`,
+  key: "",
+  value: "",
+});
 
 const ResultModal = ({ visible, onClose, appointmentId }) => {
   const [user] = useContext(UserContext);
@@ -36,12 +48,19 @@ const ResultModal = ({ visible, onClose, appointmentId }) => {
   const [conclusion, setConclusion] = useState("");
   const [rows, setRows] = useState([]);
   const [isReadOnly, setIsReadOnly] = useState(false);
+  const [showValidation, setShowValidation] = useState(false);
 
   const [showTypePicker, setShowTypePicker] = useState(false);
   const [showServicePicker, setShowServicePicker] = useState(false);
+
+  const submittingRef = useRef(false);
+
   useEffect(() => {
     if (visible && user) {
       fetchServices();
+    } else if (!visible) {
+      submittingRef.current = false;
+      setShowValidation(false);
     }
   }, [visible]);
 
@@ -53,15 +72,15 @@ const ResultModal = ({ visible, onClose, appointmentId }) => {
       );
       setAssignedServices(res.data);
       setSelectedService(null);
-      setRows([{ id: Date.now().toString(), key: "", value: "" }]);
+      setRows([createEmptyRow()]);
       setConclusion("");
       setIsReadOnly(false);
+      setShowValidation(false);
     } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
+      Alert.alert(
+        "Lỗi",
+        extractApiErrorMessage(error, "Không thể tải danh sách dịch vụ."),
+      );
     } finally {
       setLoading(false);
     }
@@ -70,81 +89,75 @@ const ResultModal = ({ visible, onClose, appointmentId }) => {
   const handleSelectService = (svc) => {
     setSelectedService(svc);
     setShowServicePicker(false);
+    setShowValidation(false);
 
     if (svc.test_result) {
       setIsReadOnly(true);
       setResultType(svc.test_result.result_type || "OTHER");
       setConclusion(svc.test_result.conclusion || "");
-
-      const resData = svc.test_result.result_data || {};
-      const parsedRows = Object.entries(resData).map(([k, v], i) => ({
-        id: Date.now().toString() + i,
-        key: k,
-        value: v,
-      }));
-      setRows(parsedRows.length > 0 ? parsedRows : []);
+      setRows(parseTestResultRows(svc.test_result.result_data));
     } else {
       setIsReadOnly(false);
       setResultType("OTHER");
       setConclusion("");
-      setRows([{ id: Date.now().toString(), key: "", value: "" }]);
+      setRows([createEmptyRow()]);
     }
   };
 
   const addRow = () => {
     if (isReadOnly) return;
-    setRows([
-      ...rows,
-      { id: Date.now().toString() + Math.random(), key: "", value: "" },
-    ]);
+    setRows((prev) => [...prev, createEmptyRow()]);
   };
 
   const removeRow = (idToRemove) => {
     if (isReadOnly) return;
-    const newRows = rows.filter((r) => r.id !== idToRemove);
-    setRows(
-      newRows.length > 0
-        ? newRows
-        : [{ id: Date.now().toString(), key: "", value: "" }],
-    );
+    setRows((prev) => prev.filter((r) => r.id !== idToRemove));
   };
 
   const updateRow = (idToUpdate, field, text) => {
     if (isReadOnly) return;
-    setRows(
-      rows.map((r) => (r.id === idToUpdate ? { ...r, [field]: text } : r)),
+    setRows((prev) =>
+      prev.map((r) => (r.id === idToUpdate ? { ...r, [field]: text } : r)),
     );
   };
 
+  const rowValidation = isReadOnly
+    ? { valid: true, errors: [], rowErrors: {}, duplicateRowIds: [] }
+    : validateTestResultRows(rows);
+  const duplicateRowIdSet = new Set(rowValidation.duplicateRowIds);
+
   const handleSaveResult = async () => {
-    if (!selectedService) return;
+    if (!selectedService || isReadOnly || submittingRef.current) return;
+
+    setShowValidation(true);
+    const built = buildTestResultPayload({
+      resultType,
+      rows,
+      conclusion,
+    });
+
+    if (!built.ok) {
+      Alert.alert("Dữ liệu chỉ số chưa hợp lệ", built.error);
+      return;
+    }
+
+    submittingRef.current = true;
     try {
       setLoading(true);
-      const resultDataObj = rows.reduce((acc, curr) => {
-        if (curr.key.trim() !== "") acc[curr.key] = curr.value;
-        return acc;
-      }, {});
-
-      const payload = {
-        result_type: resultType,
-        result_data: resultDataObj,
-        conclusion: conclusion,
-      };
-
       await authApis(user.access_token).post(
         `/appointment-services/${selectedService.id}/results/`,
-        payload,
+        built.payload,
       );
 
       Alert.alert("Thành công", "Đã lưu kết quả xét nghiệm.");
       onClose();
     } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
+      Alert.alert(
+        "Lỗi",
+        extractApiErrorMessage(error, "Không thể lưu kết quả xét nghiệm."),
+      );
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };
@@ -302,61 +315,113 @@ const ResultModal = ({ visible, onClose, appointmentId }) => {
                     >
                       Chi tiết chỉ số
                     </Text>
-                    {rows.map((row) => (
-                      <View
-                        key={row.id}
-                        style={{
-                          flexDirection: "row",
-                          alignItems: "center",
-                          marginBottom: 12,
-                        }}
-                      >
-                        <TextInput
-                          style={{
-                            flex: 1,
-                            backgroundColor: isReadOnly ? "#F3F4F6" : "#F9FAFB",
-                            borderWidth: 1,
-                            borderColor: "#E5E7EB",
-                            borderRadius: 10,
-                            padding: 12,
-                            fontSize: 14,
-                            color: isReadOnly ? "#6B7280" : "#111827",
-                            marginRight: 6,
-                          }}
-                          placeholder="Chỉ số"
-                          placeholderTextColor={"#6B7280"}
-                          value={row.key}
-                          onChangeText={(t) => updateRow(row.id, "key", t)}
-                          editable={!isReadOnly}
-                        />
-                        <TextInput
-                          style={{
-                            flex: 1,
-                            backgroundColor: isReadOnly ? "#F3F4F6" : "#F9FAFB",
-                            borderWidth: 1,
-                            borderColor: "#E5E7EB",
-                            borderRadius: 10,
-                            padding: 12,
-                            fontSize: 14,
-                            color: isReadOnly ? "#6B7280" : "#111827",
-                            marginRight: isReadOnly ? 0 : 10,
-                          }}
-                          placeholder="Giá trị"
-                          placeholderTextColor={"#6B7280"}
-                          value={row.value}
-                          onChangeText={(t) => updateRow(row.id, "value", t)}
-                          editable={!isReadOnly}
-                        />
-                        {!isReadOnly && (
-                          <TouchableOpacity
-                            onPress={() => removeRow(row.id)}
-                            style={{ padding: 4 }}
+                    {rows.map((row, index) => {
+                      const rowKey = String(row.id);
+                      const rowError = rowValidation.rowErrors[rowKey];
+                      const isDuplicateRow = duplicateRowIdSet.has(rowKey);
+                      const hasKeyError =
+                        (showValidation && Boolean(rowError?.keyError)) ||
+                        isDuplicateRow;
+                      const hasValueError =
+                        showValidation && Boolean(rowError?.valueError);
+                      const visibleMessages = showValidation
+                        ? rowError?.messages || []
+                        : isDuplicateRow && rowError?.keyError
+                          ? [rowError.keyError]
+                          : [];
+
+                      return (
+                        <View key={row.id} style={{ marginBottom: 12 }}>
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                            }}
                           >
-                            <Feather name="trash-2" size={20} color="#EF4444" />
-                          </TouchableOpacity>
-                        )}
-                      </View>
-                    ))}
+                            <Text
+                              style={{
+                                width: 24,
+                                fontSize: 12,
+                                fontWeight: "600",
+                                color: "#6B7280",
+                              }}
+                            >
+                              #{index + 1}
+                            </Text>
+                            <TextInput
+                              style={{
+                                flex: 1,
+                                backgroundColor: isReadOnly
+                                  ? "#F3F4F6"
+                                  : "#F9FAFB",
+                                borderWidth: 1,
+                                borderColor: hasKeyError
+                                  ? "#EF4444"
+                                  : "#E5E7EB",
+                                borderRadius: 10,
+                                padding: 12,
+                                fontSize: 14,
+                                color: isReadOnly ? "#6B7280" : "#111827",
+                                marginRight: 6,
+                              }}
+                              placeholder="Chỉ số"
+                              placeholderTextColor={"#6B7280"}
+                              value={row.key}
+                              onChangeText={(t) => updateRow(row.id, "key", t)}
+                              editable={!isReadOnly}
+                            />
+                            <TextInput
+                              style={{
+                                flex: 1,
+                                backgroundColor: isReadOnly
+                                  ? "#F3F4F6"
+                                  : "#F9FAFB",
+                                borderWidth: 1,
+                                borderColor: hasValueError
+                                  ? "#EF4444"
+                                  : "#E5E7EB",
+                                borderRadius: 10,
+                                padding: 12,
+                                fontSize: 14,
+                                color: isReadOnly ? "#6B7280" : "#111827",
+                                marginRight: isReadOnly ? 0 : 10,
+                              }}
+                              placeholder="Giá trị"
+                              placeholderTextColor={"#6B7280"}
+                              value={row.value}
+                              onChangeText={(t) =>
+                                updateRow(row.id, "value", t)
+                              }
+                              editable={!isReadOnly}
+                            />
+                            {!isReadOnly && (
+                              <TouchableOpacity
+                                onPress={() => removeRow(row.id)}
+                                style={{ padding: 4 }}
+                              >
+                                <Feather
+                                  name="trash-2"
+                                  size={20}
+                                  color="#EF4444"
+                                />
+                              </TouchableOpacity>
+                            )}
+                          </View>
+                          {visibleMessages.length > 0 && (
+                            <View style={{ marginLeft: 24, marginTop: 4 }}>
+                              {visibleMessages.map((msg, msgIdx) => (
+                                <Text
+                                  key={msgIdx}
+                                  style={{ color: "#DC2626", fontSize: 12 }}
+                                >
+                                  Dòng {index + 1}: {msg}
+                                </Text>
+                              ))}
+                            </View>
+                          )}
+                        </View>
+                      );
+                    })}
 
                     {!isReadOnly && (
                       <TouchableOpacity
