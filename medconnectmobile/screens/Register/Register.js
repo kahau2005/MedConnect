@@ -19,6 +19,7 @@ import { useNavigation } from "@react-navigation/native";
 import * as ImagePicker from "expo-image-picker";
 import Style from "./Style";
 import Apis, { endpoint } from "../../configs/Apis";
+import { extractApiErrorMessage } from "../../helpers/ApiError";
 
 const Register = () => {
   const nav = useNavigation();
@@ -99,11 +100,7 @@ const Register = () => {
         ]);
       }
     } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
+      Alert.alert("Lỗi", extractApiErrorMessage(error));
     } finally {
       setLoading(false);
     }

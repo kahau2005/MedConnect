@@ -34,7 +34,7 @@ import Register from "./screens/Register/Register";
 import { registerDevice } from "./configs/FCMService";
 import { setUnauthorizedHandler } from "./configs/Apis";
 import { createUnauthorizedSessionHandler } from "./helpers/AuthSession";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { clearUserSession, loadUserSession } from "./configs/SessionStore";
 
 const Stack = createNativeStackNavigator();
 
@@ -66,12 +66,11 @@ export default function App() {
 
   const checkPersistedUser = async () => {
     try {
-      const storedUser = await AsyncStorage.getItem("user");
-      if (storedUser) {
-        const parsedUser = JSON.parse(storedUser);
+      const persistedUser = await loadUserSession();
+      if (persistedUser) {
         dispatch({
           type: "LOGIN",
-          payload: parsedUser,
+          payload: persistedUser,
         });
       }
     } catch (err) {}
@@ -83,7 +82,7 @@ export default function App() {
   useEffect(() => {
     const handleUnauthorized = createUnauthorizedSessionHandler({
       getCurrentUser: () => userRef.current,
-      clearStoredUser: () => AsyncStorage.removeItem("user"),
+      clearStoredUser: () => clearUserSession(),
       onLogout: () => dispatch({ type: "LOGOUT" }),
       onNotifyExpired: (title, message) => Alert.alert(title, message),
       onNavigateLogin: () => {

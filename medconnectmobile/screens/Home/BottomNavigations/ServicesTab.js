@@ -4,6 +4,7 @@ import { List } from "react-native-paper";
 import ListItemView from "../../../components/ListItemView/ListItemView";
 import { useEffect, useState } from "react";
 import Apis, { endpoint } from "../../../configs/Apis";
+import { extractApiErrorMessage } from "../../../helpers/ApiError";
 
 const ServicesTab = () => {
   const [services, setServices] = useState([]);
@@ -14,11 +15,7 @@ const ServicesTab = () => {
       let res = await Apis.get(endpoint.services);
       setServices(res.data.results);
     } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
+      Alert.alert("Lỗi", extractApiErrorMessage(error));
     }
   };
 
@@ -27,11 +24,7 @@ const ServicesTab = () => {
       let res = await Apis.get(`${endpoint.services}popular`);
       setPopularServices(PopularServiceItemMapper(res.data));
     } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
+      Alert.alert("Lỗi", extractApiErrorMessage(error));
     }
   };
 

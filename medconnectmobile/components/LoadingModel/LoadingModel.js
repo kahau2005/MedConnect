@@ -1,5 +1,5 @@
 import React from "react";
-import { Modal, View, Text, ActivityIndicator, Styleheet } from "react-native";
+import { Modal, View, Text, ActivityIndicator } from "react-native";
 import Style from "./Style";
 
 const LoadingModal = ({ visible, message = "Đang xử lý..." }) => {

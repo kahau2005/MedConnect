@@ -1,3 +1,5 @@
+import { extractApiErrorMessage as extractSharedApiErrorMessage } from "./ApiError.js";
+
 export const MAX_BACKEND_INT = 2147483647; // Signed 32-bit integer (Django IntegerField)
 export const MAX_BACKEND_PK = Number.MAX_SAFE_INTEGER; // BigAutoField safe positive integer
 export const MEDICINE_REQUEST_TIMEOUT_MS = 15000;
@@ -159,28 +161,7 @@ export function isDefinitiveWriteRejection(error) {
 }
 
 export function extractApiErrorMessage(error, fallback = "Không xác định!") {
-  const data = error?.response?.data;
-  if (data) {
-    if (typeof data === "string" && data.trim() !== "") return data.trim();
-    const errData = data.err;
-    if (Array.isArray(errData) && errData.length > 0) return String(errData[0]);
-    if (typeof errData === "string" && errData.trim() !== "")
-      return errData.trim();
-    if (typeof data.detail === "string" && data.detail.trim() !== "")
-      return data.detail.trim();
-    if (typeof data === "object") {
-      for (const key of Object.keys(data)) {
-        const val = data[key];
-        if (Array.isArray(val) && val.length > 0) return `${key}: ${val[0]}`;
-        if (typeof val === "string" && val.trim() !== "")
-          return `${key}: ${val.trim()}`;
-      }
-    }
-  }
-  if (typeof error?.message === "string" && error.message.trim() !== "") {
-    return error.message.trim();
-  }
-  return fallback;
+  return extractSharedApiErrorMessage(error, fallback);
 }
 
 export function hasMedicineInPrescription(prescription, medicineId) {

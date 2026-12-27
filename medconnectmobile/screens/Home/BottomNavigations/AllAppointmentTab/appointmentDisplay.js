@@ -134,3 +134,33 @@ export const getAppointmentCounterpartDisplay = (
     roleLabel: "Bệnh nhân",
   };
 };
+
+export const formatCurrencyVnd = (amount) =>
+  `${Math.round(amount).toLocaleString("vi-VN")}đ`;
+
+export const getInstructionLabel = (val) => {
+  switch (val) {
+    case "AFTER_MEAL":
+      return "Sau ăn";
+    case "BEFORE_MEAL":
+      return "Trước ăn";
+    default:
+      return val || "";
+  }
+};
+
+export const getStatusConfig = (status) => {
+  switch (status) {
+    case "SCHEDULED":
+      return { label: "Sắp tới", bg: "#EBF4FF", text: "#0066FF" };
+    case "PENDING":
+      return { label: "Đang khám", bg: "#FFF7E6", text: "#FF9800" };
+    case "COMPLETED":
+      return { label: "Hoàn thành", bg: "#E8FBF4", text: "#00D084" };
+    case "CANCELLED":
+    case "CANCELED":
+      return { label: "Đã hủy", bg: "#FEF2F2", text: "#EF4444" };
+    default:
+      return { label: status, bg: "#F3F4F6", text: "#374151" };
+  }
+};

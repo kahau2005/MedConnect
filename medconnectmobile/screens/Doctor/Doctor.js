@@ -2,6 +2,7 @@ import { ActivityIndicator, Alert, FlatList, Text, View } from "react-native";
 import QueryArea from "../../components/QueryArea/QueryArea";
 import { useEffect, useState } from "react";
 import Apis, { endpoint } from "../../configs/Apis";
+import { extractApiErrorMessage } from "../../helpers/ApiError";
 import ListCardItem from "../../components/ListCardItem/ListCardItem";
 import Style from "./Style";
 import { useRoute } from "@react-navigation/native";
@@ -50,11 +51,7 @@ const Doctor = () => {
       );
       setHasMore(result.data.next !== null);
     } catch (error) {
-      const errData = error?.response?.data?.err;
-      const errorMessage = Array.isArray(errData)
-        ? errData[0]
-        : errData || "Không xác định!";
-      Alert.alert("Lỗi", errorMessage);
+      Alert.alert("Lỗi", extractApiErrorMessage(error));
     } finally {
       setLoading(false);
     }
