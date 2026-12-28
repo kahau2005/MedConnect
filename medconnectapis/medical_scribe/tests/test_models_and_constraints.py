@@ -1,4 +1,5 @@
 from datetime import timedelta
+from typing import Any
 
 from django.db import IntegrityError, transaction
 from django.test import TestCase
@@ -96,7 +97,6 @@ class ScribeModelsAndConstraintsTests(TestCase):
         )
         self.assertTrue(req_other.active_slot)
 
-        # Partial update_fields=["status"] to FAILED also clears active_slot in DB.
         req_1.status = DraftGenerationRequest.Status.FAILED
         req_1.save(update_fields=["status"])
         req_1.refresh_from_db()
@@ -130,7 +130,7 @@ class ScribeModelsAndConstraintsTests(TestCase):
             created_by=self.doctor_a.user,
             version_number=1,
         )
-        invalid_batches = [
+        invalid_batches: list[tuple[Any, list[Any]]] = [
             (
                 DraftGenerationRequest,
                 [
@@ -274,7 +274,6 @@ class ScribeModelsAndConstraintsTests(TestCase):
                     status=bad_status,
                 )
 
-        # Failed request cannot produce a new ConsultationDraft.
         failed_req = DraftGenerationRequest.objects.create(
             appointment=self.appt_a,
             requested_by=self.doctor_a.user,
@@ -405,7 +404,6 @@ class ScribeModelsAndConstraintsTests(TestCase):
         with self.assertRaises(ScribeScopeError):
             req_a.save()
 
-        # After reassignment, previous doctor is rejected and new doctor is allowed.
         Appointment.objects.filter(pk=self.appt_a.pk).update(doctor=self.doctor_b)
         self.appt_a.refresh_from_db()
         with self.assertRaises(ScribeScopeError):
@@ -595,7 +593,6 @@ class ScribeModelsAndConstraintsTests(TestCase):
             version_number=1,
         )
 
-        # Creating unapproved DELETED without clearing text + redacting fails.
         with self.assertRaises(ScribeValidationError):
             DraftSourceSnapshot.objects.create(
                 draft=unapproved,
@@ -631,13 +628,11 @@ class ScribeModelsAndConstraintsTests(TestCase):
                 snap.save()
             snap.refresh_from_db()
 
-        # Marking DELETED without clearing text and setting redacted fails.
         snap.source_status = DraftSourceSnapshot.SourceStatus.DELETED
         with self.assertRaises(ScribeValidationError):
             snap.save()
         snap.refresh_from_db()
 
-        # Partial update_fields=["source_status"] still clears text & redacts in DB.
         snap.source_status = DraftSourceSnapshot.SourceStatus.DELETED
         snap.content_snapshot = ""
         snap.content_redacted = True
@@ -658,8 +653,6 @@ class ScribeModelsAndConstraintsTests(TestCase):
         with self.assertRaises(ScribeImmutabilityError):
             snap.save()
 
-        # Approved draft: reject redacted create, preserve content on DELETED,
-        # and rely on saved parent status even if in-memory draft.status is tampered.
         approved = ConsultationDraft.objects.create(
             appointment=self.appt_a,
             created_by=self.doctor_a.user,

@@ -230,7 +230,6 @@ test("#7: debounce sync across cancel fail/success, focus, refresh error, and ap
   const h = createHarness();
   await h.seed([1, 2]);
 
-  // Cancel fails during debounce -> timer stays alive and replaces from offset 0
   h.typeSearch("needle");
   const pFail = h.runner.cancelAppointment(1);
   h.requests[1].reject(apiErr("Cancel failed"));
@@ -242,7 +241,6 @@ test("#7: debounce sync across cancel fail/success, focus, refresh error, and ap
   await Promise.resolve();
   assert.deepEqual(h.ids(), [77]);
 
-  // Cancel succeeds or focus during debounce -> loads latest draft and clears timer (no duplicate)
   h.typeSearch("fresh");
   const pOk = h.runner.cancelAppointment(77);
   h.requests[3].resolve({ status: 200 });
@@ -261,7 +259,6 @@ test("#7: debounce sync across cancel fail/success, focus, refresh error, and ap
   h.flushTimers();
   assert.equal(h.requests.length, 6);
 
-  // Refresh during debounce fails -> clears previous list; mismatched append blocked
   h.typeSearch("other");
   const pRefFail = h.runner.refresh();
   assert.deepEqual([h.timers(), h.queryOf(6), h.ids()], [0, { offset: "0", search: "other", status: "" }, []]);

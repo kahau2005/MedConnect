@@ -73,7 +73,6 @@ class PrescriptionServiceTests(TestCase):
         self.assertEqual(detail.quantity, 6)
         self.assertTrue(detail.active)
 
-        # Updating medicine price afterwards must not alter already-prescribed price
         self.medicine.unit_price = Decimal("99000.00")
         self.medicine.save(update_fields=["unit_price"])
         detail.refresh_from_db()
@@ -176,13 +175,11 @@ class PrescriptionServiceTests(TestCase):
         first = prescription_service.remove_prescription_detail(detail=detail)
         self.assertTrue(first)
 
-        # Record must still exist in DB with active=False (soft delete, not hard delete)
         db_detail = PrescriptionDetail.objects.get(pk=detail.pk)
         self.assertFalse(db_detail.active)
         self.medicine.refresh_from_db()
         self.assertEqual(self.medicine.stock, 20)
 
-        # Deleting again must NOT restore stock a second time
         second = prescription_service.remove_prescription_detail(detail=detail)
         self.assertFalse(second)
         self.medicine.refresh_from_db()
@@ -333,7 +330,6 @@ class PrescriptionAPITests(APITestCase):
         self.medicine.refresh_from_db()
         self.assertEqual(self.medicine.stock, 10)
 
-        # Delete via API -> soft delete + stock restored
         del_res = self.client.delete(f"/prescription-details/{detail_id}/")
         self.assertEqual(del_res.status_code, 204)
         detail.refresh_from_db()
@@ -341,7 +337,6 @@ class PrescriptionAPITests(APITestCase):
         self.medicine.refresh_from_db()
         self.assertEqual(self.medicine.stock, 15)
 
-        # Second delete -> 404 (not found in active queryset) and stock not double-restored
         del_res_2 = self.client.delete(f"/prescription-details/{detail_id}/")
         self.assertEqual(del_res_2.status_code, 404)
         self.medicine.refresh_from_db()

@@ -251,7 +251,6 @@ class AppointmentTransitionAndAPITests(APITestCase):
             )
             self.assertEqual(res_completed.status_code, 400)
 
-        # Also cannot cancel a COMPLETED appointment
         res_cancel_completed = self.client.patch(
             f"/appointments/{completed.pk}/",
             {"status": Appointment.AppointmentStatus.CANCELED},
@@ -303,7 +302,6 @@ class AppointmentTransitionAndAPITests(APITestCase):
         )
         self.client.force_authenticate(user=self.doctor.user)
 
-        # Send only status -> symptoms, diagnosis, reason must remain intact
         res = self.client.patch(
             f"/appointments/{appt.pk}/",
             {"status": Appointment.AppointmentStatus.PENDING},
@@ -316,7 +314,6 @@ class AppointmentTransitionAndAPITests(APITestCase):
         self.assertEqual(appt.diagnosis_id, self.disease_2.pk)
         self.assertEqual(appt.reason, "Khám định kỳ")
 
-        # Send only symptoms -> status, diagnosis, reason must remain intact
         res_2 = self.client.patch(
             f"/appointments/{appt.pk}/",
             {"symptoms": "Đau họng và ho"},
@@ -345,8 +342,6 @@ class OptimisticConcurrencyAndStaleInstanceTests(TestCase):
         cls.medicine = create_medicine(name="Vitamin C", stock=20)
 
     def test_stale_patient_cancel_after_doctor_starts_appointment_is_rejected(self):
-        """Regression: two stale SCHEDULED instances; doctor moves to PENDING,
-        then patient tries to cancel using the stale SCHEDULED instance."""
         appt = create_appointment(
             patient=self.patient,
             doctor=self.doctor,
@@ -361,7 +356,6 @@ class OptimisticConcurrencyAndStaleInstanceTests(TestCase):
             new_status=Appointment.AppointmentStatus.PENDING,
         )
 
-        # Patient's in-memory instance still holds SCHEDULED
         self.assertEqual(
             instance_for_patient.status, Appointment.AppointmentStatus.SCHEDULED
         )
@@ -376,8 +370,6 @@ class OptimisticConcurrencyAndStaleInstanceTests(TestCase):
         self.assertEqual(appt.status, Appointment.AppointmentStatus.PENDING)
 
     def test_stale_doctor_start_after_patient_cancels_is_rejected(self):
-        """Reverse direction: patient cancels first, doctor's stale SCHEDULED
-        instance attempting PENDING must be rejected."""
         appt = create_appointment(
             patient=self.patient,
             doctor=self.doctor,
@@ -406,9 +398,6 @@ class OptimisticConcurrencyAndStaleInstanceTests(TestCase):
         self.assertIsNone(appt.symptoms)
 
     def test_downstream_operations_reject_stale_pending_instance_after_db_change(self):
-        """If DB status moves away from PENDING while in-memory objects still
-        hold PENDING, adding services, creating prescriptions, adding/removing
-        details, and creating test results must all be rejected."""
         appt = create_appointment(
             patient=self.patient,
             doctor=self.doctor,
@@ -434,7 +423,6 @@ class OptimisticConcurrencyAndStaleInstanceTests(TestCase):
         med.refresh_from_db()
         self.assertEqual(med.stock, 10)
 
-        # Keep stale in-memory references believing appointment is still PENDING
         stale_appt = Appointment.objects.get(pk=appt.pk)
         stale_appt_service = AppointmentService.objects.select_related(
             "appointment"
@@ -446,7 +434,6 @@ class OptimisticConcurrencyAndStaleInstanceTests(TestCase):
             "prescription__appointment"
         ).get(pk=existing_detail.pk)
 
-        # Transition DB row to COMPLETED out-of-band (e.g. payment completed)
         Appointment.objects.filter(pk=appt.pk).update(
             status=Appointment.AppointmentStatus.COMPLETED
         )

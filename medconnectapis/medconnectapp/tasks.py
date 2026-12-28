@@ -152,7 +152,9 @@ def check_upcoming_appointment():
     failed_appointment_ids: list[int] = []
 
     for app in appointments:
-        tokens = [device.token for device in app.user.active_fcm_devices]
+        tokens = [
+            device.token for device in getattr(app.user, "active_fcm_devices", ())
+        ]
         if not tokens:
             continue
 

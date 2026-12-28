@@ -87,5 +87,9 @@ dev = [
     "ruff>=0.15.8",
 ]
 
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "medconnectapis.settings"
+testpaths = ["medconnectapp/tests", "medical_scribe/tests"]
+
 [tool.ty.rules]
 incompatible-attribute-override = "ignore"

@@ -228,7 +228,6 @@ class ScribeAdminTests(TestCase):
         self.assertNotIn("item_deselected_2", body)
         self.assertNotIn("SENSITIVE_DOCTOR_SAVED_NOTE", body)
 
-        # Staff search cannot match hidden sensitive fields.
         req_list_url = reverse("admin:medical_scribe_draftgenerationrequest_changelist")
         for term in ("SECRET_IDEM_KEY_FAILED", "SENSITIVE_ERROR_DETAIL_TRACE"):
             res = self.client.get(req_list_url, {"q": term})

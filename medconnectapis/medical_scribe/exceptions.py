@@ -1,18 +1,18 @@
 class ScribeError(Exception):
-    """Base domain exception for AI Medical Scribe."""
+    pass
 
 
 class ScribeStateTransitionError(ScribeError):
-    """Raised when a request, draft, or source snapshot transition is invalid."""
+    pass
 
 
 class ScribeScopeError(ScribeError):
-    """Raised when related Scribe objects do not match appointment/doctor scope."""
+    pass
 
 
 class ScribeImmutabilityError(ScribeError):
-    """Raised when attempting to modify immutable Scribe fields or records."""
+    pass
 
 
 class ScribeValidationError(ScribeError):
-    """Raised when Scribe domain invariants are invalid."""
+    pass

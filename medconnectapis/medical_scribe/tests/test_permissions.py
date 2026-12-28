@@ -167,7 +167,6 @@ class ScribePermissionPoliciesTests(TestCase):
             self.assertFalse(can_apply_draft(self.doctor_a.user, ready_draft))
             setattr(self.doctor_a.user, flag, original)
 
-        # Reassignment revokes old doctor and does not grant access to old doctor's draft/request.
         Appointment.objects.filter(pk=self.pending_appt.pk).update(doctor=self.doctor_b)
         self.pending_appt.refresh_from_db()
         ready_draft.refresh_from_db()

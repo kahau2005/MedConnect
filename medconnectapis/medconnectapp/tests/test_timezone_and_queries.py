@@ -95,7 +95,6 @@ class BaseClinicTestMixin:
 class AppointmentDatetimeInputTests(BaseClinicTestMixin, APITestCase):
     def setUp(self):
         self.client.force_authenticate(user=self.patient)
-        # Future VN day so booking is always in the future
         self.target_date = timezone.localdate() + timedelta(days=10)
         shift_start = datetime(
             self.target_date.year,
@@ -255,7 +254,6 @@ class AppointmentDateFilteringTests(BaseClinicTestMixin, APITestCase):
         self.assertNotIn(self.next_day.id, returned_ids)
         self.assertNotIn(self.other_user_appt.id, returned_ids)
 
-        # Ensure application-layer range filtering does not rely on CONVERT_TZ()
         for q in ctx:
             self.assertNotIn("CONVERT_TZ", q["sql"].upper())
 
@@ -309,7 +307,6 @@ class AppointmentDateFilteringTests(BaseClinicTestMixin, APITestCase):
 
         self.assertEqual(res.status_code, 200, res.data)
         returned_ids = {item["id"] for item in res.data}
-        # Includes SCHEDULED, PENDING, COMPLETED on 2026-12-26 VN (excludes CANCELED & other days)
         expected_ids = {
             self.at_midnight.id,
             self.at_0030.id,
@@ -354,7 +351,6 @@ class RevenueReportTimezoneTests(BaseClinicTestMixin, APITestCase):
                 self.assertEqual(rep["series"], [])
 
     def test_paid_at_1800_utc_dec31_counts_in_jan_2027_for_both_paths(self):
-        # 2026-12-31T18:00:00Z == 2027-01-01T01:00:00+07:00
         utc_paid_at = datetime(2026, 12, 31, 18, 0, 0, tzinfo=dt_timezone.utc)
         self._create_payment(
             status=Payment.PaymentStatus.PAID,
@@ -362,7 +358,6 @@ class RevenueReportTimezoneTests(BaseClinicTestMixin, APITestCase):
             paid_at=utc_paid_at,
             start=utc_paid_at,
         )
-        # PENDING and FAILED payments must never be counted in revenue
         self._create_payment(
             status=Payment.PaymentStatus.PENDING,
             amount="999000.00",
@@ -376,7 +371,6 @@ class RevenueReportTimezoneTests(BaseClinicTestMixin, APITestCase):
             start=utc_paid_at,
         )
 
-        # Always test Python fallback path (DB without zoneinfo definitions)
         with patch(
             "medconnectapp.services.reports._database_supports_named_timezones",
             return_value=False,
@@ -416,7 +410,6 @@ class RevenueReportTimezoneTests(BaseClinicTestMixin, APITestCase):
                 ],
             )
 
-        # Test SQL path too when running on a DB backend with timezone support
         if connection.vendor != "mysql" or connection.features.has_zoneinfo_database:
             with patch(
                 "medconnectapp.services.reports._database_supports_named_timezones",
@@ -475,7 +468,6 @@ class QueryOptimizationEquivalenceTests(BaseClinicTestMixin, TestCase):
     @classmethod
     def setUpTestData(cls):
         super().setUpTestData()
-        # Create one appointment per enum value inside target day + one outside
         in_day = datetime(2026, 12, 26, 9, 0, tzinfo=VN_TZ)
         out_day = datetime(2026, 12, 28, 9, 0, tzinfo=VN_TZ)
 

@@ -1,6 +1,7 @@
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
+from typing import Any
 
 from django.db import connection
 from django.db.models import (
@@ -460,6 +461,7 @@ def get_doctor_performance_report(
         .order_by("-completed_appointments", "-total_revenue")[:limit]
     )
 
+    annotated_rows: Any = rows
     return [
         {
             "doctor_id": doc.user_id,
@@ -475,7 +477,7 @@ def get_doctor_performance_report(
             "review_count": doc.review_count,
             "total_revenue": float(doc.total_revenue),
         }
-        for doc in rows
+        for doc in annotated_rows
     ]
 
 

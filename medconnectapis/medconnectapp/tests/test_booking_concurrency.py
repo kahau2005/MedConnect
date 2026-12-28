@@ -67,7 +67,6 @@ class BookingConcurrencyTests(TransactionTestCase):
         successes = [val for ok, val in outcomes if ok]
         failures = [val for ok, val in outcomes if not ok]
 
-        # Must never fail with DatabaseError/deadlock; failure must be BusinessRuleError
         for exc in failures:
             self.assertIsInstance(
                 exc,

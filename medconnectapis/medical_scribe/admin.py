@@ -34,7 +34,7 @@ class ReadOnlyScribeAdmin(admin.ModelAdmin):
     def has_delete_permission(self, request, obj=None):
         return False
 
-    def get_actions(self, request):
+    def get_actions(self, request, action_location=None):
         return {}
 
     def get_fields(self, request, obj=None):
@@ -53,6 +53,8 @@ class ReadOnlyScribeAdmin(admin.ModelAdmin):
         return tuple(self.get_fields(request, obj))
 
     def lookup_allowed(self, lookup, value, request=None):
+        if request is None:
+            return False
         if self._is_superuser(request):
             return super().lookup_allowed(lookup, value, request=request)
         parts = lookup.split("__")

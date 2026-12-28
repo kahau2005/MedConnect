@@ -41,7 +41,6 @@ TEST_STORAGES = {
 
 
 def requires_real_row_locking(test_item):
-    """Skip real concurrency tests when the DB backend lacks real row locking."""
     if connection.vendor == "sqlite" or not connection.features.has_select_for_update:
         return unittest.skip(
             f"Database backend '{connection.vendor}' does not support real "
@@ -53,7 +52,6 @@ def requires_real_row_locking(test_item):
 def future_vn_datetime(
     days_ahead: int = 10, hour: int = 9, minute: int = 0
 ) -> datetime:
-    """Return a timezone-aware future datetime in Vietnam business timezone."""
     target_date = timezone.localdate() + timedelta(days=days_ahead)
     return datetime(
         target_date.year,

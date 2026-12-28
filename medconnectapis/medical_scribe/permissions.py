@@ -22,9 +22,9 @@ def _is_assigned_doctor(user, appointment: Appointment | None) -> bool:
 
 
 def can_request_draft(user, appointment: Appointment | None) -> bool:
-    """Only the assigned doctor may request a draft while the appointment is PENDING."""
     return (
-        _is_assigned_doctor(user, appointment)
+        appointment is not None
+        and _is_assigned_doctor(user, appointment)
         and appointment.status == Appointment.AppointmentStatus.PENDING
     )
 
@@ -86,7 +86,6 @@ def can_apply_draft(
     *,
     appointment: Appointment | None = None,
 ) -> bool:
-    """Assigned doctor who created a READY draft may apply/approve it while appointment is PENDING."""
     if draft is None or (
         appointment is not None and draft.appointment_id != appointment.id
     ):

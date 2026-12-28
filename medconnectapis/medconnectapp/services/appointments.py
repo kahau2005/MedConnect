@@ -41,7 +41,8 @@ def _lock_appointment_in_status(appointment_id: int, expected_status: str) -> Ap
 
 
 def find_matching_schedule(doctor: Doctor, start: datetime) -> DoctorSchedule | None:
-    candidate_schedules = doctor.doctorschedule_set.filter(
+    candidate_schedules = DoctorSchedule.objects.filter(
+        doctor=doctor,
         active=True,
         start_time__lte=start,
         start_time__gte=start - timedelta(hours=24),

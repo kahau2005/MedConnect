@@ -63,7 +63,6 @@ test("#3: 32-bit int limit for qty/fields vs BigAutoField safe positive int for 
     true,
   );
 
-  // Exact 32-bit max allowed for dose/quantity
   const exactMax = buildMedicinePayload({
     ...base,
     dose: String(MAX_BACKEND_INT),
@@ -73,7 +72,6 @@ test("#3: 32-bit int limit for qty/fields vs BigAutoField safe positive int for 
   assert.equal(exactMax.ok, true);
   assert.equal(exactMax.payload.quantity, MAX_BACKEND_INT);
 
-  // Field overflow & product overflow rejected
   assert.equal(
     buildMedicinePayload({ ...base, dose: String(MAX_BACKEND_INT + 1) }).ok,
     false,
@@ -143,7 +141,6 @@ test("#4: blocks leaving while POST is in flight and prevents rapid double-click
   assert.equal(ctrl.canLeave(), true);
   const first = ctrl.submit({ prescriptionId: 99, form });
 
-  // While submitting: UI leave guard blocks Back/Close, and double-click is ignored
   assert.equal(ctrl.canLeave(), false);
   const second = await ctrl.submit({ prescriptionId: 99, form });
   assert.equal(second.ignored, true);
@@ -194,17 +191,14 @@ test("#4: real unmount or context change during submitting suppresses late callb
     currentPrescription: { id: 99, details: [] },
   });
 
-  // Real unmount (unlike Back button) invalidates even while submitting
   unmounted = true;
   ctrl.invalidate();
 
-  // If somehow still mounted and reopened for same pending pair, duplicate POST is blocked
   unmounted = false;
   ctrl.open({ prescriptionId: 99, medicineId: 10 });
   assert.equal((await ctrl.submit({ prescriptionId: 99, form })).ignored, true);
   assert.equal(postCalls, 1);
 
-  // Simulate unmounted state when stale POST finally resolves
   unmounted = true;
   ctrl.invalidate();
   postD.resolve({ data: { id: 601, medicine: { id: 10, name: "Para" } } });
@@ -240,7 +234,6 @@ test("#4: GET 200 after timeout without medicine keeps uncertain lock across bac
   await ctrl.submit({ prescriptionId: 99, form });
   assert.equal(ctrl.getState().phase, "write_uncertain");
 
-  // Back out and reopen same (prescriptionId, medicineId) -> still locked uncertain!
   assert.equal(ctrl.invalidate(), true);
   ctrl.open({ prescriptionId: 99, medicineId: 10 });
   assert.equal(ctrl.getState().phase, "write_uncertain");
@@ -248,11 +241,9 @@ test("#4: GET 200 after timeout without medicine keeps uncertain lock across bac
   assert.equal(blockedAfterReopen.ignored, true);
   assert.equal(postCalls, 1);
 
-  // Opening a different medicine works normally
   ctrl.open({ prescriptionId: 99, medicineId: 20 });
   assert.equal(ctrl.getState().phase, "idle");
 
-  // Reopen uncertain medicine -> GET 200 without medicine does NOT claim saved or reopen POST
   ctrl.open({ prescriptionId: 99, medicineId: 10 });
   const getEmpty = await ctrl.retryReload({
     prescriptionId: 99,
@@ -266,13 +257,11 @@ test("#4: GET 200 after timeout without medicine keeps uncertain lock across bac
   assert.equal(postCalls, 1);
   assert.equal(getCalls, 1);
 
-  // Even after back/reopen again, still blocked from re-POSTing
   ctrl.invalidate();
   ctrl.open({ prescriptionId: 99, medicineId: 10 });
   assert.equal((await ctrl.submit({ prescriptionId: 99, form })).ignored, true);
   assert.equal(postCalls, 1);
 
-  // Once GET 200 confirms medicine is present -> reconciles cleanly
   serverDetails = [{ id: 700, medicine: { id: 10, name: "Para" } }];
   const getConfirmed = await ctrl.retryReload({
     prescriptionId: 99,
@@ -334,7 +323,6 @@ test("#4: POST 201 then GET fails -> merges created detail with id, blocks re-PO
     name: "Para",
   });
 
-  // Reopen still blocks re-POST
   ctrl.invalidate();
   ctrl.open({ prescriptionId: 99, medicineId: 10 });
   assert.equal(ctrl.getState().phase, "saved_reload_failed");
