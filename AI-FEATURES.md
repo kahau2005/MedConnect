@@ -12,7 +12,7 @@
 
 Hai tính năng đợt 1 có thể triển khai độc lập. Thứ tự trong tài liệu không ràng buộc thứ tự code. Có thể bắt đầu với Scribe để sớm có một đoạn demo trong màn hình chat hiện có. Với Agent, nên hoàn thiện API tìm giờ trống trước khi nối LLM.
 
-Giữ nguyên chức năng thanh toán và thông báo trong app. Train model trên Colab là tùy chọn. MCP, vector database và microservice riêng đều chưa được chốt.
+Mục tiêu là cải thiện sản phẩm và có bằng chứng kỹ thuật cho CV SWE. Dự kiến giữ bullet benchmark tồn kho, cân nhắc thay hai bullet ZaloPay và reminders bằng kết quả của đợt 1. Giữ nguyên chức năng thanh toán và thông báo trong app. Train model trên Colab là tùy chọn. MCP, vector database và microservice riêng đều chưa được chốt.
 
 ## Nền tảng dùng chung
 
@@ -24,7 +24,7 @@ Giữ nguyên chức năng thanh toán và thông báo trong app. Train model tr
 
 ## 1. AI Medical Scribe
 
-Phần Scribe mô tả thiết kế v1 đã thu gọn. Phase 1 đã có [mô hình dữ liệu, phân quyền và Admin chỉ đọc](medconnectapis/medical_scribe/). Xem [thuật ngữ](docs/medical-scribe/GLOSSARY.md) và [các quyết định kiến trúc](docs/medical-scribe/adr/).
+Phase 1–4 đã có [backend Scribe](medconnectapis/medical_scribe/) và [giao diện duyệt bản nháp](medconnectmobile/components/ChatStream/DiagnosisModal.js). Bác sĩ có thể xem nguồn, chọn mục và bỏ qua bản nháp. Áp dụng vào ô triệu chứng, hoàn tác và duyệt khi lưu thuộc Phase 5. Xem [cách chạy](docs/medical-scribe/IMPLEMENTATION.md), [thuật ngữ](docs/medical-scribe/GLOSSARY.md) và [các quyết định kiến trúc](docs/medical-scribe/adr/).
 
 ### Người dùng và phạm vi
 
@@ -54,7 +54,7 @@ Mục tiêu sản phẩm là giảm công sức ghi chép của bác sĩ trong k
 
 ### Kiến trúc AI
 
-- [Django app riêng với pipeline Python độc lập](docs/medical-scribe/adr/0009-django-app.md), dùng [Google Gen AI SDK và Pydantic](docs/medical-scribe/adr/0010-direct-gemini-sdk.md). Dùng model Gemini có sẵn, chưa chốt model trích xuất. Không tự host hoặc fine-tune trong v1.
+- [Django app riêng với pipeline Python độc lập](docs/medical-scribe/adr/0009-django-app.md), dùng [Google Gen AI SDK và Pydantic](docs/medical-scribe/adr/0010-direct-gemini-sdk.md). Chọn model có sẵn qua `SCRIBE_MODEL`. Chưa chốt model cho benchmark. Không tự host hoặc fine-tune trong v1.
 - **A là mặc định.** Gọi Gemini một lượt với structured output. Backend kiểm tra schema, vai trò người nói và ID nguồn. Giữ kết quả hợp lệ, không gọi model để sửa nguồn.
 - **C chỉ thêm Decision API** vào đầu ra của A để kiểm chứng từng nhận định bằng chính nguồn được trích dẫn. [Đánh giá A/C](docs/medical-scribe/EVALUATION.md) ngoài ứng dụng trước khi quyết định có tích hợp C.
 - Phạm vi tích hợp Gemini Developer API là demo và đánh giá với dữ liệu giả lập. [Điều khoản Gemini API](https://ai.google.dev/gemini-api/terms) cấm sử dụng trong thực hành lâm sàng. Cần đánh giá lại dịch vụ và điều khoản trước khi triển khai thực tế.
@@ -122,6 +122,7 @@ V1 có ba bảng. Trạng thái xử lý, trạng thái duyệt và độ mới 
 | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST /appointments/{id}/note-drafts/`               | Kiểm tra bác sĩ phụ trách và trạng thái buổi khám. Trả mã yêu cầu và trạng thái, dùng HTTP 202 nếu đang xử lý. |
 | `GET /appointments/{id}/note-draft-requests/{request_id}/` | Kiểm tra quyền và liên kết với lần khám. Trả trạng thái và bản nháp tương ứng khi sẵn sàng. Mobile kiểm tra định kỳ khi chờ hoặc đọc lại khi quay lại form. |
+| `POST /appointments/{id}/note-drafts/{draft_id}/dismiss/` | Bác sĩ tạo bản nháp có thể bỏ qua bản `READY` trong buổi khám `PENDING` mình đang phụ trách. Trả HTTP 204. |
 | `PATCH /appointments/{id}/` hiện có, đề xuất mở rộng | Khi lưu từ draft, gửi thêm draft ID và phiên bản hồ sơ đã đọc. Kiểm tra lại quyền, trạng thái và phiên bản trước khi lưu phần bác sĩ đã sửa. |
 
 Ví dụ output rút gọn từ ba tin nhắn ở trên, theo thứ tự m1, m2, m3.
@@ -243,5 +244,6 @@ App hiển thị câu trả lời kèm ngày khám và nút **Xem hồ sơ** tr�
 ## Kế hoạch xác minh và bàn giao cho thread sau
 
 1. Chọn một lát cắt nhỏ cho đợt 1. Với Scribe, đi từ chat giả lập đến draft có nguồn trong DiagnosisModal. Với Agent, đi từ ca làm việc đến danh sách slot và xác nhận qua UI. Chốt các câu hỏi mở ảnh hưởng đến lát cắt đó trước khi tạo migration.
-2. Viết test nghiệp vụ với provider giả lập, sau đó chạy đánh giá riêng với model thật trên dữ liệu giả lập. Ghi lại phiên bản dataset, model, prompt, cấu hình, baseline và kết quả có thể tái hiện.
+2. Viết test nghiệp vụ với provider giả lập, sau đó chạy đánh giá riêng với model thật trên dữ liệu giả lập. Ghi lại phiên bản dataset, model, prompt, cấu hình, baseline và kết quả có thể tái hiện. Không dùng số mục tiêu làm thành tích CV.
 3. Quay thêm hai đoạn ngắn có thể ghép vào demo hiện tại. Agent đổi điều kiện, chọn và xác nhận lịch. Scribe phân biệt câu phủ định, mở tin nhắn gốc rồi để bác sĩ sửa và lưu. Khi làm RAG sau này, dùng hồ sơ đã duyệt làm nguồn cho một lần tra cứu tiếp theo.
+4. Sau khi có kết quả, chọn hai bullet cho [CV SWE](../resume/swe_resume.tex) theo phần thực sự đã làm và đo được. Đường dẫn CV là repo bên cạnh trong workspace cá nhân.
