@@ -4,6 +4,16 @@ Phạm vi chỉ gồm Medical Scribe. Đã chốt thiết kế và tám phase. T
 
 Đọc [đặc tả Scribe](../../AI-FEATURES.md#1-ai-medical-scribe), [thuật ngữ](GLOSSARY.md), [các quyết định](adr/) và [kế hoạch đánh giá](EVALUATION.md) trước khi triển khai.
 
+## Chạy thử Phase 2–4
+
+Dùng dữ liệu giả lập. Cấu hình `GEMINI_API_KEY` ở backend và giữ cấu hình Stream hiện có. `SCRIBE_MODEL` mặc định là `gemini-3.5-flash-lite`. API và worker cần cùng cấu hình và cùng database. Dùng Redis cho `CELERY_BROKER_URL` và đặt `REDIS_CACHE_URL` để chia sẻ hạn mức giữa các tiến trình API.
+
+Trong `medconnectapis/`, chạy `uv sync --locked`, kiểm tra DB đích rồi chạy `uv run manage.py migrate` trên DB demo. Khởi động `uv run manage.py runserver` và `uv run celery -A medconnectapis worker -l INFO` ở hai terminal. Trỏ mobile tới API này. Mở chat của lần khám `PENDING` bằng tài khoản bác sĩ phụ trách, vào **Cập nhật chẩn đoán** và bấm **Tạo ghi chú từ chat**.
+
+- Chạy riêng pipeline bằng `uv run python -m pytest -q medical_scribe/tests/test_ai.py`. Bộ test dùng phản hồi giả, không cần API key.
+- Chạy toàn bộ backend bằng `uv run python -m pytest --ds=medconnectapis.settings -q medconnectapp/tests medical_scribe/tests` trên DB thử nghiệm. Trong `medconnectmobile/`, chạy `bun test`.
+- Mobile giữ lựa chọn trong bộ nhớ của form. Kiểm tra nguồn khi tải lại. Tin không được trích dẫn đến giữa lúc gửi yêu cầu và lúc worker đọc chat có thể được hiển thị là tin mới. Thiếu tin trong kết quả đọc chưa đủ để kết luận đã xóa.
+
 ## Tổ chức từng phase
 
 Người dùng chọn model cho từng vai trò theo phase. Trong phase được giao, Codex tự quyết định cách phân rã công việc, quản lý context và kiểm chứng theo tiêu chí nghiệm thu. Implementer viết code, test và sửa lỗi. Reviewer bắt đầu với context mới, chỉ nhận yêu cầu, ràng buộc, tiêu chí nghiệm thu và quyền đọc code. Khi sửa và review lại, ưu tiên tiếp tục đúng cuộc hội thoại của từng vai trò.

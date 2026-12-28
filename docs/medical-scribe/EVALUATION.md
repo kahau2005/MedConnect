@@ -52,4 +52,4 @@ Chuẩn hóa Unicode, số, đơn vị và từ đồng nghĩa trước khi so k
 
 Đo thêm F1 trích xuất, độ chính xác phủ định, độ chính xác của nguồn trích dẫn, F1 phát hiện mâu thuẫn và câu hỏi chưa trả lời. Với verifier, đo tỷ lệ chấp nhận sai và loại nhầm, ưu tiên giảm chấp nhận sai. Theo dõi p50, độ trễ tăng thêm, token vào/ra, chi phí mỗi bản nháp, tỷ lệ dùng lại cache và tỷ lệ tạo thành công.
 
-Ghi lại phiên bản dữ liệu, model, prompt, schema, ngưỡng, số mẫu và phạm vi từng phép đo. Báo cáo số liệu test riêng với số liệu phát triển.
+Ghi lại phiên bản dữ liệu, model, prompt, schema, ngưỡng, số mẫu và phạm vi từng phép đo. Báo cáo số liệu test riêng với số liệu phát triển. Khi viết CV, chỉ dùng kết quả đã đo và nêu rõ dữ liệu giả lập.
