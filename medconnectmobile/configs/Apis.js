@@ -24,6 +24,12 @@ export const endpoint = {
   disease: "/diseases/",
   checkout: (appointmentId) => `/appointments/${appointmentId}/checkout/`,
   appointmentDetails: (appointmentId) => `/appointments/${appointmentId}/`,
+  scribe_note_drafts: (appointmentId) =>
+    `/appointments/${appointmentId}/note-drafts/`,
+  scribe_note_draft_request: (appointmentId, requestId) =>
+    `/appointments/${appointmentId}/note-draft-requests/${requestId}/`,
+  scribe_dismiss_draft: (appointmentId, draftId) =>
+    `/appointments/${appointmentId}/note-drafts/${draftId}/dismiss/`,
   zalopay: (paymentId) => `/payments/${paymentId}/zalopay/`,
   registerDevice: "/users/register-device/",
   medicines_in_prescription: (prescriptionId) =>

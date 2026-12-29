@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 
 from django.db import transaction
 from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied
 
 from medconnectapp.models import (
     Appointment,
@@ -14,8 +15,9 @@ from medconnectapp.models import (
     TestResult,
     User,
 )
+from medical_scribe import services as scribe_service
 
-from .exceptions import BusinessRuleError, InvalidStateTransitionError
+from .exceptions import BusinessRuleError, ConflictError, InvalidStateTransitionError
 from .state_machine import (
     validate_appointment_transition,
 )
@@ -41,7 +43,8 @@ def _lock_appointment_in_status(appointment_id: int, expected_status: str) -> Ap
 
 
 def find_matching_schedule(doctor: Doctor, start: datetime) -> DoctorSchedule | None:
-    candidate_schedules = doctor.doctorschedule_set.filter(
+    candidate_schedules = DoctorSchedule.objects.filter(
+        doctor=doctor,
         active=True,
         start_time__lte=start,
         start_time__gte=start - timedelta(hours=24),
@@ -128,36 +131,114 @@ def update_appointment(
     diagnosis: Disease | None = None,
     has_symptoms: bool = False,
     has_diagnosis: bool = False,
+    expected_updated_at: datetime | None = None,
+    draft_id: int | None = None,
+    selected_item_ids: list[str] | None = None,
+    accept_new_messages: bool = False,
 ) -> Appointment:
-    if actor.role == User.UserRole.PATIENT and (has_symptoms or has_diagnosis):
-        raise BusinessRuleError("Bệnh nhân không có quyền cập nhật")
+    has_draft = draft_id is not None
+    if has_draft != (selected_item_ids is not None):
+        raise BusinessRuleError("draft_id và selected_item_ids phải được gửi cùng nhau")
+
+    is_clinical_update = has_symptoms or has_diagnosis or has_draft
+    if is_clinical_update:
+        if not has_draft and actor.role == User.UserRole.PATIENT:
+            raise BusinessRuleError("Bệnh nhân không có quyền cập nhật")
+        if (
+            not actor.is_active
+            or actor.role != User.UserRole.DOCTOR
+            or appointment.doctor_id != actor.id
+            or (has_draft and actor.is_superuser)
+        ):
+            raise PermissionDenied(
+                "Chỉ bác sĩ phụ trách mới có quyền cập nhật hồ sơ khám."
+            )
+        if appointment.status != Appointment.AppointmentStatus.PENDING:
+            raise InvalidStateTransitionError(
+                "Chỉ có thể cập nhật triệu chứng hoặc chẩn đoán khi lịch khám đang diễn ra"
+            )
+        if has_draft and (not has_symptoms or not (symptoms or "").strip()):
+            raise BusinessRuleError(
+                "Lưu từ bản nháp phải gửi kèm triệu chứng không rỗng"
+            )
+        if expected_updated_at is None:
+            raise BusinessRuleError("Thiếu phiên bản updated_at của lịch khám")
 
     expected_status = appointment.status
-    update_values: dict = {"updated_at": timezone.now()}
-
+    update_values: dict = {}
     if new_status is not None:
-        validated_status = validate_appointment_transition(
+        update_values["status"] = validate_appointment_transition(
             expected_status,
             new_status,
             actor_role=actor.role,
         )
-        update_values["status"] = validated_status
-
     if has_symptoms:
         update_values["symptoms"] = symptoms
-
     if has_diagnosis and diagnosis is not None:
         update_values["diagnosis"] = diagnosis
 
-    # Optimistic concurrency: only apply if DB status still matches expected_status.
-    updated = Appointment.objects.filter(
-        pk=appointment.pk,
-        active=True,
-        status=expected_status,
-    ).update(**update_values)
+    prepared_selection: tuple[list[str], list[str]] | None = None
+    if draft_id is not None and selected_item_ids is not None:
+        # Recheck all cited sources outside DB locks so deletion redaction persists
+        # even if the save is rejected.
+        prepared_selection = scribe_service.prepare_draft_approval(
+            actor,
+            appointment,
+            draft_id=draft_id,
+            selected_item_ids=selected_item_ids,
+            accept_new_messages=accept_new_messages,
+        )
 
-    if updated == 0:
-        raise InvalidStateTransitionError("Trạng thái lịch khám đã thay đổi")
+    now = max(timezone.now(), appointment.updated_at + timedelta(microseconds=1))
+    update_values["updated_at"] = now
+
+    filters: dict = {
+        "pk": appointment.pk,
+        "active": True,
+        "status": expected_status,
+    }
+    if is_clinical_update:
+        filters["doctor_id"] = actor.id
+    if expected_updated_at is not None:
+        filters["updated_at"] = expected_updated_at
+
+    with transaction.atomic():
+        # Conditional write acquires the Appointment row lock first (Appointment -> Draft).
+        updated = Appointment.objects.filter(**filters).update(**update_values)
+        if updated == 0:
+            current = Appointment.objects.filter(pk=appointment.pk, active=True).first()
+            if (
+                is_clinical_update
+                and current is not None
+                and current.doctor_id != actor.id
+            ):
+                raise PermissionDenied("Bạn không phải bác sĩ phụ trách lịch khám này.")
+            if (
+                expected_updated_at is not None
+                and current is not None
+                and current.status == expected_status
+            ):
+                raise ConflictError(
+                    "Hồ sơ lịch khám đã được cập nhật ở nơi khác. Vui lòng tải lại.",
+                    code="version_conflict",
+                )
+            raise InvalidStateTransitionError("Trạng thái lịch khám đã thay đổi")
+
+        if (
+            draft_id is not None
+            and prepared_selection is not None
+            and symptoms is not None
+        ):
+            selected, deselected = prepared_selection
+            scribe_service.approve_draft_locked(
+                appointment_id=appointment.pk,
+                actor=actor,
+                draft_id=draft_id,
+                selected_item_ids=selected,
+                deselected_item_ids=deselected,
+                saved_symptoms=symptoms,
+                now=now,
+            )
 
     appointment.refresh_from_db()
     return appointment

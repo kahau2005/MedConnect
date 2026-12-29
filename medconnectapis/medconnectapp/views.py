@@ -1,4 +1,5 @@
 import logging
+from typing import TYPE_CHECKING
 
 from django.db.models import (
     Avg,
@@ -43,7 +44,17 @@ from .services.exceptions import BusinessRuleError
 logger = logging.getLogger(__name__)
 
 
-class ActionThrottleScopeMixin:
+if TYPE_CHECKING:
+
+    class _ThrottleMixinBase(viewsets.GenericViewSet):
+        pass
+else:
+
+    class _ThrottleMixinBase:
+        pass
+
+
+class ActionThrottleScopeMixin(_ThrottleMixinBase):
     throttle_scope_map: dict[str, str] = {}
 
     def get_throttles(self):
@@ -123,7 +134,7 @@ class AppointmentViewSet(
             "user", "doctor__user"
         )
 
-        if user.role == User.UserRole.DOCTOR:
+        if isinstance(user, User) and user.role == User.UserRole.DOCTOR:
             queryset = queryset.filter(Q(user=user) | Q(doctor__user=user))
         else:
             queryset = queryset.filter(user=user)
@@ -361,8 +372,7 @@ class PrescriptionDetailViewSet(mixins.DestroyModelMixin, viewsets.GenericViewSe
     throttle_scope = "prescription_details"
 
     def perform_destroy(self, instance):
-        serializer = self.get_serializer(instance)
-        serializer.delete(instance)
+        serializers.PrescriptionDetailSerializer(instance).delete(instance)
 
 
 class DiseaseViewSet(viewsets.ReadOnlyModelViewSet):

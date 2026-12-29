@@ -59,7 +59,6 @@ class CheckoutCalculationTests(TestCase):
         )
 
     def test_checkout_sums_active_services_and_medicines_using_decimal(self):
-        # Active services: 2 * 150000.50 = 300001.00
         AppointmentService.objects.create(
             appointment=self.appointment,
             service=self.service_a,
@@ -67,7 +66,6 @@ class CheckoutCalculationTests(TestCase):
             unit_price=Decimal("150000.50"),
             active=True,
         )
-        # Inactive service -> MUST be ignored
         AppointmentService.objects.create(
             appointment=self.appointment,
             service=self.service_b,
@@ -76,8 +74,6 @@ class CheckoutCalculationTests(TestCase):
             active=False,
         )
 
-        # Active prescription with 1 active detail (3 * 12500.75 = 37502.25)
-        # and 1 inactive detail -> inactive detail MUST be ignored
         active_rx = Prescription.objects.create(
             appointment=self.appointment, active=True
         )
@@ -102,7 +98,6 @@ class CheckoutCalculationTests(TestCase):
             active=False,
         )
 
-        # Inactive prescription with an active detail -> MUST be ignored
         inactive_rx = Prescription.objects.create(
             appointment=self.appointment, active=False
         )
@@ -137,7 +132,6 @@ class CheckoutCalculationTests(TestCase):
         payment_1 = payment_service.checkout_appointment(appointment=self.appointment)
         self.assertEqual(payment_1.total_amount, Decimal("100000.00"))
 
-        # Add another service and checkout again
         AppointmentService.objects.create(
             appointment=self.appointment,
             service=self.service_b,

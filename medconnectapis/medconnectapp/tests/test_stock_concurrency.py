@@ -50,9 +50,6 @@ class StockConcurrencyTests(TransactionTestCase):
         self.prescription_b = Prescription.objects.create(appointment=self.appt_b)
 
     def test_concurrent_oversubscribed_stock_deduction_allows_only_one(self):
-        """Regression: initial stock=10, two concurrent requests each prescribing 7.
-        Only one succeeds, the other gets InsufficientStockError, final stock=3,
-        never negative, total prescribed quantity=7."""
         medicine = create_medicine(
             name="ConcurrentMed",
             stock=10,
@@ -148,7 +145,6 @@ class StockConcurrencyTests(TransactionTestCase):
         medicine.refresh_from_db()
         self.assertEqual(medicine.stock, 4)
 
-        # Load two separate instances of the same PrescriptionDetail
         detail_copy_1 = PrescriptionDetail.objects.select_related("prescription").get(
             pk=detail.pk
         )

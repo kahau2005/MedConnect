@@ -26,7 +26,6 @@ test("#9: trims valid indicator keys/values and builds serializer-compatible pay
 });
 
 test("#9: keeps X-ray conclusion-only flow with default blank row, while blocking completely empty submit", () => {
-  // Default empty row + conclusion -> allowed (blank row ignored)
   const xrayOk = buildTestResultPayload({
     resultType: "XRAY",
     rows: [{ id: "r1", key: "", value: "" }],
@@ -39,7 +38,6 @@ test("#9: keeps X-ray conclusion-only flow with default blank row, while blockin
     conclusion: "Không thấy tổn thương nhu mô phổi",
   });
 
-  // Valid indicator + extra blank row -> allowed
   const withTrailingBlank = buildTestResultPayload({
     resultType: "BLOOD",
     rows: [
@@ -51,7 +49,6 @@ test("#9: keeps X-ray conclusion-only flow with default blank row, while blockin
   assert.equal(withTrailingBlank.ok, true);
   assert.deepEqual(withTrailingBlank.payload.result_data, { WBC: "7.5" });
 
-  // Completely empty (blank rows AND blank conclusion) -> blocked!
   const allEmpty = buildTestResultPayload({
     resultType: "XRAY",
     rows: [{ id: "r1", key: "", value: "" }],

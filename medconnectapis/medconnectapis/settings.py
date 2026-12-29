@@ -45,6 +45,7 @@ INSTALLED_APPS = [
     "django_filters",
     "oauth2_provider",
     "medconnectapp.apps.MedconnectappConfig",
+    "medical_scribe.apps.MedicalScribeConfig",
     "corsheaders",
     "django_celery_beat",
 ]
@@ -80,6 +81,9 @@ REST_FRAMEWORK = {
         "medicine": "20/m",
         "doctor": "20/m",
         "report": "20/m",
+        "scribe_generate": os.environ.get("SCRIBE_GENERATE_THROTTLE_RATE", "10/m"),
+        "scribe_read": os.environ.get("SCRIBE_READ_THROTTLE_RATE", "60/m"),
+        "scribe_dismiss": os.environ.get("SCRIBE_DISMISS_THROTTLE_RATE", "20/m"),
     },
 }
 
@@ -204,6 +208,16 @@ else:
 STREAM_API_KEY = os.getenv("STREAM_API_KEY")
 STREAM_API_SECRET = os.getenv("STREAM_API_SECRET")
 
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+SCRIBE_MODEL = os.environ.get("SCRIBE_MODEL", "gemini-3.5-flash-lite")
+SCRIBE_AI_TIMEOUT_MS = int(os.environ.get("SCRIBE_AI_TIMEOUT_MS", "30000"))
+SCRIBE_REQUEST_TIMEOUT_SECONDS = int(
+    os.environ.get("SCRIBE_REQUEST_TIMEOUT_SECONDS", "120")
+)
+SCRIBE_TASK_SOFT_TIME_LIMIT = int(os.environ.get("SCRIBE_TASK_SOFT_TIME_LIMIT", "90"))
+SCRIBE_TASK_TIME_LIMIT = int(os.environ.get("SCRIBE_TASK_TIME_LIMIT", "110"))
+SCRIBE_MAX_RETRIES = int(os.environ.get("SCRIBE_MAX_RETRIES", "2"))
+
 
 AUTH_PASSWORD_VALIDATORS = [
     {
@@ -252,6 +266,10 @@ LOGGING = {
     },
     "loggers": {
         "medconnectapp": {
+            "handlers": ["console"],
+            "level": os.environ.get("DJANGO_LOG_LEVEL", "INFO"),
+        },
+        "medical_scribe": {
             "handlers": ["console"],
             "level": os.environ.get("DJANGO_LOG_LEVEL", "INFO"),
         },

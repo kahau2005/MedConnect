@@ -30,4 +30,5 @@ router.register("stream", views.StreamViewSet, basename="stream")
 
 urlpatterns = [
     path("", include(router.urls)),
+    path("appointments/<int:appointment_id>/", include("medical_scribe.urls")),
 ]

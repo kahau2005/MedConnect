@@ -133,7 +133,6 @@ class APIPermissionRegressionTests(APITestCase):
             )
 
     def test_appointment_queryset_scoping_and_access_by_role(self):
-        # Patient A sees only Appointment A
         self.client.force_authenticate(user=self.patient_a)
         res_list = self.client.get("/appointments/")
         self.assertEqual(res_list.status_code, 200)
@@ -141,7 +140,6 @@ class APIPermissionRegressionTests(APITestCase):
         self.assertEqual(self.client.get(f"/appointments/{self.appt_a.pk}/").status_code, 200)
         self.assertEqual(self.client.get(f"/appointments/{self.appt_b.pk}/").status_code, 404)
 
-        # Patient B cannot view or patch Patient A's appointment (queryset-scoped -> 404)
         self.client.force_authenticate(user=self.patient_b)
         res_b_list = self.client.get("/appointments/")
         self.assertEqual(res_b_list.status_code, 200)
@@ -156,23 +154,26 @@ class APIPermissionRegressionTests(APITestCase):
             404,
         )
 
-        # Doctor A accesses Appointment A but not Appointment B
         self.client.force_authenticate(user=self.doctor_a.user)
         res_da_list = self.client.get("/appointments/")
         self.assertEqual(res_da_list.status_code, 200)
         self.assertEqual([item["id"] for item in res_da_list.data["results"]], [self.appt_a.pk])
-        self.assertEqual(self.client.get(f"/appointments/{self.appt_a.pk}/").status_code, 200)
+        self.assertEqual(
+            self.client.get(f"/appointments/{self.appt_a.pk}/").status_code, 200
+        )
         self.assertEqual(
             self.client.patch(
                 f"/appointments/{self.appt_a.pk}/",
-                {"symptoms": "Đau đầu"},
+                {
+                    "symptoms": "Đau đầu",
+                    "updated_at": self.appt_a.updated_at.isoformat(),
+                },
                 format="json",
             ).status_code,
             200,
         )
         self.assertEqual(self.client.get(f"/appointments/{self.appt_b.pk}/").status_code, 404)
 
-        # Doctor B cannot view or update Doctor A's appointment
         self.client.force_authenticate(user=self.doctor_b.user)
         res_db_list = self.client.get("/appointments/")
         self.assertEqual(res_db_list.status_code, 200)
@@ -190,7 +191,6 @@ class APIPermissionRegressionTests(APITestCase):
         self.assertEqual(self.appt_a.symptoms, "Đau đầu")
 
     def test_prescription_and_service_creation_restricted_to_assigned_doctor(self):
-        # Patient A is in Appointment queryset -> hits AppointmentDoctor object permission -> 403
         self.client.force_authenticate(user=self.patient_a)
         self.assertEqual(
             self.client.post(f"/appointments/{self.appt_a.pk}/prescriptions/").status_code,
@@ -205,7 +205,6 @@ class APIPermissionRegressionTests(APITestCase):
             403,
         )
 
-        # Unrelated users are outside Appointment queryset -> 404
         for user in (self.patient_b, self.doctor_b.user, self.admin):
             self.client.force_authenticate(user=user)
             self.assertEqual(
@@ -223,7 +222,6 @@ class APIPermissionRegressionTests(APITestCase):
                 404,
             )
 
-        # Doctor A succeeds
         self.client.force_authenticate(user=self.doctor_a.user)
         self.assertEqual(
             self.client.post(f"/appointments/{self.appt_a.pk}/prescriptions/").status_code,
@@ -241,7 +239,6 @@ class APIPermissionRegressionTests(APITestCase):
     def test_object_level_permissions_on_prescription_service_and_test_result_viewsets(
         self,
     ):
-        # Non-assigned users hit object-level AppointmentDoctor -> 403
         for user in (self.patient_a, self.patient_b, self.doctor_b.user, self.admin):
             self.client.force_authenticate(user=user)
             self.assertEqual(
@@ -296,8 +293,6 @@ class APIPermissionRegressionTests(APITestCase):
                 403,
             )
 
-        # Assigned Doctor A can read prescription, update service, create & read test result,
-        # add and delete prescription detail
         self.client.force_authenticate(user=self.doctor_a.user)
         self.assertEqual(
             self.client.get(f"/prescriptions/{self.appt_a_prescription.pk}/").status_code,
@@ -327,8 +322,6 @@ class APIPermissionRegressionTests(APITestCase):
             200,
         )
 
-        # Even after TestResult exists, Patient A / Patient B / Doctor B / Admin cannot
-        # call AppointmentServiceViewSet.test_results directly (AppointmentDoctor policy)
         for user in (self.patient_a, self.patient_b, self.doctor_b.user, self.admin):
             self.client.force_authenticate(user=user)
             self.assertEqual(
@@ -338,7 +331,6 @@ class APIPermissionRegressionTests(APITestCase):
                 403,
             )
 
-        # Patient A can still view their appointment detail (which embeds services & test_result)
         self.client.force_authenticate(user=self.patient_a)
         res_appt = self.client.get(f"/appointments/{self.appt_a.pk}/")
         self.assertEqual(res_appt.status_code, 200)
@@ -347,14 +339,12 @@ class APIPermissionRegressionTests(APITestCase):
         )
 
     def test_checkout_payment_and_review_restricted_to_appointment_owner(self):
-        # Doctor A is in Appointment queryset -> hits AppointmentOwner -> 403
         self.client.force_authenticate(user=self.doctor_a.user)
         self.assertEqual(
             self.client.post(f"/appointments/{self.appt_a.pk}/checkout/").status_code,
             403,
         )
 
-        # Unrelated users cannot checkout Patient A's appointment (queryset-scoped -> 404)
         for user in (self.patient_b, self.doctor_b.user, self.admin):
             self.client.force_authenticate(user=user)
             self.assertEqual(
@@ -362,7 +352,6 @@ class APIPermissionRegressionTests(APITestCase):
                 404,
             )
 
-        # Non-owners cannot initiate ZaloPay on Patient A's payment (object-level -> 403)
         for user in (self.patient_b, self.doctor_a.user, self.doctor_b.user, self.admin):
             self.client.force_authenticate(user=user)
             with patch("medconnectapp.utils.create_order") as mock_create_order:
@@ -370,14 +359,12 @@ class APIPermissionRegressionTests(APITestCase):
                 self.assertEqual(res.status_code, 403)
                 mock_create_order.assert_not_called()
 
-        # Patient A owns Appointment A -> checkout succeeds
         self.client.force_authenticate(user=self.patient_a)
         self.assertEqual(
             self.client.post(f"/appointments/{self.appt_a.pk}/checkout/").status_code,
             201,
         )
 
-        # Review requires COMPLETED appointment + AppointmentOwner
         completed_appt = create_appointment(
             patient=self.patient_a,
             doctor=self.doctor_a,
@@ -469,10 +456,6 @@ class APIPermissionRegressionTests(APITestCase):
 
 @override_settings(CACHES=DUMMY_CACHES, STORAGES=TEST_STORAGES)
 class SafeHTTPMethodsNoSideEffectsTests(APITestCase):
-    """Regression tests ensuring HEAD (as well as GET/OPTIONS) never trigger
-    write branches on mapped actions (prescriptions, services, test results,
-    current user, patient profile)."""
-
     @classmethod
     def setUpTestData(cls):
         ensure_default_lookup_rows()
@@ -503,7 +486,6 @@ class SafeHTTPMethodsNoSideEffectsTests(APITestCase):
     def test_head_get_options_on_appointment_prescriptions_and_services_have_no_side_effects(
         self,
     ):
-        # Initially zero prescriptions and zero appointment services
         initial_appt_updated_at = self.appointment.updated_at
         initial_stock = self.medicine.stock
 
@@ -542,7 +524,6 @@ class SafeHTTPMethodsNoSideEffectsTests(APITestCase):
         initial_svc_updated_at = appt_service.updated_at
         self.client.force_authenticate(user=self.doctor.user)
 
-        # Resource does not exist yet -> HEAD & GET must return 404 and create nothing
         res_head_missing = self.client.head(
             f"/appointment-services/{appt_service.pk}/results/"
         )
@@ -557,7 +538,6 @@ class SafeHTTPMethodsNoSideEffectsTests(APITestCase):
         self.assertEqual(res_opt_missing.status_code, 200)
         self.assertEqual(TestResult.objects.count(), 0)
 
-        # Once TestResult exists -> HEAD returns 200 and does not mutate updated_at/active
         tr = TestResult.objects.create(
             appointment_service=appt_service,
             tested_by=self.doctor,
@@ -581,9 +561,8 @@ class SafeHTTPMethodsNoSideEffectsTests(APITestCase):
     def test_head_get_options_on_current_user_and_patient_profile_have_no_side_effects(
         self,
     ):
-        # User WITH profile
         user = self.patient_with_profile
-        profile = user.patient_profile
+        profile = PatientProfile.objects.get(user=user)
         initial_user_updated_at = user.updated_at
         initial_profile_updated_at = profile.updated_at
 
@@ -603,7 +582,6 @@ class SafeHTTPMethodsNoSideEffectsTests(APITestCase):
         self.assertEqual(profile.updated_at, initial_profile_updated_at)
         self.assertTrue(profile.active)
 
-        # User WITHOUT profile -> HEAD/GET on patient-profile must return 404 and create nothing
         user_no_prof = self.patient_without_profile
         initial_no_prof_updated_at = user_no_prof.updated_at
         self.client.force_authenticate(user=user_no_prof)

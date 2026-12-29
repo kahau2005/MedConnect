@@ -41,7 +41,6 @@ class BookingBusinessRulesTests(TestCase):
             with_patient_profile=False,
         )
         cls.shift_start = future_vn_datetime(days_ahead=7, hour=8, minute=0)
-        # Shift: 08:00 - 12:00, duration 30 min
         cls.schedule = create_schedule(
             doctor=cls.doctor,
             start_time=cls.shift_start,
@@ -50,7 +49,7 @@ class BookingBusinessRulesTests(TestCase):
         )
 
     def test_valid_booking_within_doctor_shift_computes_end_from_duration(self):
-        start = self.shift_start + timedelta(hours=1)  # 09:00
+        start = self.shift_start + timedelta(hours=1)
         appt = appointment_service.book_appointment(
             patient=self.patient,
             doctor=self.doctor,
@@ -65,7 +64,6 @@ class BookingBusinessRulesTests(TestCase):
         self.assertEqual(appt.reason, "Đau ngực nhẹ")
 
     def test_valid_booking_fitting_exact_end_of_shift(self):
-        # 11:30 - 12:00 fits inside 08:00 - 12:00
         start = self.shift_start + timedelta(hours=3, minutes=30)
         appt = appointment_service.book_appointment(
             patient=self.patient,
@@ -89,7 +87,6 @@ class BookingBusinessRulesTests(TestCase):
         self.assertEqual(Appointment.objects.count(), 0)
 
     def test_reject_booking_outside_doctor_schedule(self):
-        # Before shift starts (07:30) and after shift ends (12:00)
         for bad_start in (
             self.shift_start - timedelta(minutes=30),
             self.shift_start + timedelta(hours=4),
@@ -104,7 +101,6 @@ class BookingBusinessRulesTests(TestCase):
         self.assertEqual(Appointment.objects.count(), 0)
 
     def test_reject_booking_starting_in_shift_but_ending_past_shift(self):
-        # Shift ends at 12:00, duration 30 min -> starting at 11:45 ends at 12:15
         start = self.shift_start + timedelta(hours=3, minutes=45)
         with self.assertRaises(BusinessRuleError):
             appointment_service.book_appointment(
@@ -149,7 +145,6 @@ class BookingBusinessRulesTests(TestCase):
         self.assertEqual(Appointment.objects.count(), 0)
 
     def test_end_uses_matching_schedule_duration(self):
-        # Doctor 2 has a 45-minute duration schedule
         create_schedule(
             doctor=self.doctor_2,
             start_time=self.shift_start,
@@ -274,8 +269,6 @@ class BookingOverlapDetectionTests(TestCase):
         self.assertEqual(Appointment.objects.count(), 1)
 
     def test_regression_60min_appt_blocks_nested_15min_appt_for_same_patient(self):
-        """Regression: Appt A (09:00-10:00, 60m) with Doctor A blocks
-        Appt B (09:30-09:45, 15m) with Doctor B for the same patient."""
         create_schedule(
             doctor=self.doctor_a, start_time=self._at(8), hours=6, duration=60
         )
@@ -298,14 +291,12 @@ class BookingOverlapDetectionTests(TestCase):
         self.assertEqual(Appointment.objects.count(), 1)
 
     def test_new_appointment_strictly_inside_existing_appointment_rejected(self):
-        # Existing: 09:00 - 10:00 (Doctor A, Patient A)
         create_appointment(
             patient=self.patient_a,
             doctor=self.doctor_a,
             start=self._at(9, 0),
             duration_minutes=60,
         )
-        # New: 09:15 - 09:45 (Doctor A, Patient B)
         create_schedule(
             doctor=self.doctor_a, start_time=self._at(8), hours=6, duration=30
         )
@@ -317,14 +308,12 @@ class BookingOverlapDetectionTests(TestCase):
             )
 
     def test_new_appointment_completely_covering_existing_appointment_rejected(self):
-        # Existing: 09:15 - 09:45 (Doctor A, Patient A)
         create_appointment(
             patient=self.patient_a,
             doctor=self.doctor_a,
             start=self._at(9, 15),
             duration_minutes=30,
         )
-        # New: 09:00 - 10:00 (Doctor A, Patient B)
         create_schedule(
             doctor=self.doctor_a, start_time=self._at(8), hours=6, duration=60
         )
@@ -335,7 +324,6 @@ class BookingOverlapDetectionTests(TestCase):
                 start=self._at(9, 0),
             )
 
-        # Also check covering for same patient across different doctors
         create_schedule(
             doctor=self.doctor_b, start_time=self._at(8), hours=6, duration=60
         )
@@ -347,7 +335,6 @@ class BookingOverlapDetectionTests(TestCase):
             )
 
     def test_partial_overlap_before_and_after_rejected(self):
-        # Existing: 09:00 - 09:45
         create_appointment(
             patient=self.patient_a,
             doctor=self.doctor_a,
@@ -357,14 +344,12 @@ class BookingOverlapDetectionTests(TestCase):
         create_schedule(
             doctor=self.doctor_a, start_time=self._at(8), hours=6, duration=30
         )
-        # Overlap tail of new with head of old: 08:45 - 09:15
         with self.assertRaises(BusinessRuleError):
             appointment_service.book_appointment(
                 patient=self.patient_b,
                 doctor=self.doctor_a,
                 start=self._at(8, 45),
             )
-        # Overlap head of new with tail of old: 09:30 - 10:00
         with self.assertRaises(BusinessRuleError):
             appointment_service.book_appointment(
                 patient=self.patient_b,
@@ -373,7 +358,6 @@ class BookingOverlapDetectionTests(TestCase):
             )
 
     def test_adjacent_boundary_appointments_are_allowed(self):
-        # Existing: 09:30 - 10:00
         create_schedule(
             doctor=self.doctor_a, start_time=self._at(8), hours=6, duration=30
         )
@@ -384,7 +368,6 @@ class BookingOverlapDetectionTests(TestCase):
         )
         self.assertEqual(existing.end, self._at(10, 0))
 
-        # Starts exactly when existing ends: 10:00 - 10:30
         after = appointment_service.book_appointment(
             patient=self.patient_a,
             doctor=self.doctor_a,
@@ -392,7 +375,6 @@ class BookingOverlapDetectionTests(TestCase):
         )
         self.assertEqual(after.start, existing.end)
 
-        # Ends exactly when existing starts: 09:00 - 09:30
         before = appointment_service.book_appointment(
             patient=self.patient_a,
             doctor=self.doctor_a,
@@ -405,7 +387,6 @@ class BookingOverlapDetectionTests(TestCase):
         create_schedule(
             doctor=self.doctor_a, start_time=self._at(8), hours=6, duration=30
         )
-        # Canceled at 09:00 - 09:30
         create_appointment(
             patient=self.patient_a,
             doctor=self.doctor_a,
@@ -414,7 +395,6 @@ class BookingOverlapDetectionTests(TestCase):
             status=Appointment.AppointmentStatus.CANCELED,
             active=True,
         )
-        # Inactive SCHEDULED at 10:00 - 10:30
         create_appointment(
             patient=self.patient_a,
             doctor=self.doctor_a,

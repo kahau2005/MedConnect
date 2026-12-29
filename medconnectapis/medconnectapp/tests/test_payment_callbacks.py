@@ -182,12 +182,10 @@ class PaymentCallbackBusinessAndAPITests(APITestCase):
         self._assert_unchanged_pending_state()
 
     def test_callback_missing_required_fields_rejected_without_db_mutation(self):
-        # Missing mac/data at outer level
         res_empty = self.client.post("/payments/zalopay-callback/", {}, format="json")
         self.assertEqual(res_empty.status_code, 200)
         self.assertEqual(res_empty.data["return_code"], -1)
 
-        # Valid signature but missing app_trans_id inside data
         payload_no_trans_id = build_zalopay_callback_payload(
             data_dict={"zp_trans_id": 111, "amount": 320000},
             key2=FAKE_ZALOPAY_KEY2,
@@ -270,8 +268,6 @@ class PaymentCallbackBusinessAndAPITests(APITestCase):
         self.assertIsNotNone(original_paid_at)
         self.assertEqual(original_zp_trans_id, "555001")
 
-        # Second callback arrives (even with a different zp_trans_id) -> must NOT
-        # re-run _mark_payment_paid, must NOT overwrite paid_at or zp_trans_id.
         second_payload = build_zalopay_callback_payload(
             data_dict={
                 "app_trans_id": self.app_trans_id,
@@ -314,14 +310,11 @@ class PaymentCallbackBusinessAndAPITests(APITestCase):
     def test_transaction_rollback_when_appointment_update_fails_after_payment_update(
         self,
     ):
-        """If Payment update succeeds but Appointment update fails (e.g., 0 rows
-        updated or DB error), the entire transaction must roll back."""
         parsed_data = {
             "app_trans_id": self.app_trans_id,
             "zp_trans_id": 777001,
             "amount": 320000,
         }
-        # Simulate appointment update failing after payment row has already been updated
         with (
             patch(
                 "medconnectapp.utils.verify_callback",
@@ -339,8 +332,6 @@ class PaymentCallbackBusinessAndAPITests(APITestCase):
         self._assert_unchanged_pending_state()
 
     def test_transaction_rollback_when_appointment_status_changed_mid_update(self):
-        """If Payment update runs but Appointment.objects.filter(...).update returns 0,
-        InvalidStateTransitionError must roll back Payment update as well."""
         parsed_data = {
             "app_trans_id": self.app_trans_id,
             "zp_trans_id": 777002,
@@ -364,8 +355,6 @@ class PaymentCallbackBusinessAndAPITests(APITestCase):
     def test_transaction_rollback_when_prescription_update_fails_after_appointment_update(
         self,
     ):
-        """If Payment and Appointment updates succeed, but Prescription update raises,
-        all changes (Payment, Appointment, Prescription) must roll back."""
         parsed_data = {
             "app_trans_id": self.app_trans_id,
             "zp_trans_id": 777003,
@@ -454,8 +443,6 @@ class PaymentCallbackConcurrencyTests(TransactionTestCase):
             self.assertEqual(res_payment.pk, self.payment.pk)
             self.assertEqual(res_payment.status, Payment.PaymentStatus.PAID)
 
-        # Winner's zp_trans_id and paid_at must be consistent across both return values
-        # and persisted DB state (loser must not overwrite them).
         self.payment.refresh_from_db()
         self.appointment.refresh_from_db()
         self.prescription.refresh_from_db()

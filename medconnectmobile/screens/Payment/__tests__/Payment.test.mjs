@@ -261,7 +261,6 @@ test("#6: Bounded polling times out, manual recheck is GET-only, and dispose can
   assert.equal(h.calls.filter((c) => c.url.includes("/checkout/")).length, 1);
   assert.equal(h.calls.filter((c) => c.url.includes("/zalopay/")).length, 1);
 
-  // Verify dispose stops an active poll timer cleanly on a separate appointment
   const hDispose = createPaymentHarness({
     appointmentId: 16,
     getHandler: async () => ({ data: { status: "PENDING" } }),

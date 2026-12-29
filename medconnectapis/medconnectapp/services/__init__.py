@@ -1,5 +1,6 @@
 from .exceptions import (
     BusinessRuleError,
+    ConflictError,
     DomainError,
     InsufficientStockError,
     InvalidStateTransitionError,
@@ -8,6 +9,7 @@ from .exceptions import (
 
 __all__ = [
     "BusinessRuleError",
+    "ConflictError",
     "DomainError",
     "InsufficientStockError",
     "InvalidStateTransitionError",
