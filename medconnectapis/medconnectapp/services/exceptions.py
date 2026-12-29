@@ -28,3 +28,11 @@ class PaymentGatewayError(DomainError):
     status_code = status.HTTP_502_BAD_GATEWAY
     default_code = "payment_gateway_error"
     default_detail = {"err": "Lỗi kết nối cổng thanh toán ZaloPay"}
+
+
+class ConflictError(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_code = "conflict"
+
+    def __init__(self, message: str, *, code: str):
+        super().__init__(detail={"code": code, "detail": message}, code=code)

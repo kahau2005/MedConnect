@@ -11,18 +11,22 @@ from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import PermissionDenied
 
 from medconnectapp.models import Appointment, User
+from medconnectapp.services.exceptions import BusinessRuleError, ConflictError
 
 from . import ai, stream
 from .ai import GROUPS
+from .exceptions import ScribeScopeError
 from .models import (
     ConsultationDraft,
     DraftGenerationRequest,
     DraftSourceSnapshot,
     booking_reason_external_id,
 )
-from .permissions import can_dismiss_draft, can_request_draft
+from .permissions import can_apply_draft, can_dismiss_draft, can_request_draft
 
 logger = logging.getLogger(__name__)
+
+APPLICABLE_GROUPS = tuple(g for g in GROUPS if g != "unanswered_questions")
 
 _TAINTED_SOURCE_STATUSES = (
     DraftSourceSnapshot.SourceStatus.EDITED,
@@ -252,6 +256,127 @@ def dismiss_draft(user: User, appointment_id: int, draft_id: int) -> None:
         draft.status = ConsultationDraft.Status.DISMISSED
         draft.dismissed_at = timezone.now()
         draft.save(update_fields=["status", "dismissed_at", "updated_at"])
+
+
+def _require_approvable_draft(
+    actor: User | None,
+    draft: ConsultationDraft | None,
+    *,
+    appointment: Appointment | None = None,
+) -> ConsultationDraft:
+    if draft is None or draft.status != ConsultationDraft.Status.READY:
+        raise ConflictError(
+            "Bản nháp không khả dụng để duyệt.",
+            code="draft_unavailable",
+        )
+    if not can_apply_draft(actor, draft, appointment=appointment):
+        raise PermissionDenied("Bạn không có quyền duyệt bản nháp này.")
+    return draft
+
+
+def prepare_draft_approval(
+    actor: User,
+    appointment: Appointment,
+    *,
+    draft_id: int,
+    selected_item_ids: list[str],
+    accept_new_messages: bool = False,
+) -> tuple[list[str], list[str]]:
+    """Validate draft approval eligibility and recheck all sources outside DB locks."""
+    draft = _require_approvable_draft(
+        actor,
+        ConsultationDraft.objects.select_related("appointment", "origin_request")
+        .filter(pk=draft_id, appointment_id=appointment.pk)
+        .first(),
+        appointment=appointment,
+    )
+
+    applicable_ids = [
+        item["id"]
+        for group in APPLICABLE_GROUPS
+        for item in draft.structured_payload.get(group, ())
+        if item.get("id")
+    ]
+    selected_set = set(selected_item_ids)
+    if (
+        not selected_item_ids
+        or len(selected_set) != len(selected_item_ids)
+        or not selected_set.issubset(applicable_ids)
+    ):
+        raise BusinessRuleError(
+            "Danh sách mục đã chọn chứa mục không hợp lệ hoặc không thể áp dụng"
+        )
+    selected = [item_id for item_id in applicable_ids if item_id in selected_set]
+    deselected = [item_id for item_id in applicable_ids if item_id not in selected_set]
+
+    try:
+        inspection = stream.inspect_sources(draft, actor=actor)
+    except ScribeScopeError:
+        raise PermissionDenied("Bạn không có quyền duyệt bản nháp này.") from None
+
+    freshness = inspection["freshness"]
+    if freshness == "CHANGED":
+        raise ConflictError(
+            "Nguồn trích dẫn đã bị sửa hoặc xóa. Vui lòng tạo lại bản nháp.",
+            code="source_changed",
+        )
+    if freshness == "UNVERIFIED":
+        raise ConflictError(
+            "Chưa thể xác minh nguồn trích dẫn. Vui lòng thử lại hoặc lưu thủ công.",
+            code="source_unverified",
+        )
+    if freshness == "NEW_MESSAGES" and not accept_new_messages:
+        raise ConflictError(
+            "Có tin nhắn mới sau khi tạo bản nháp. Vui lòng xem tin mới hoặc xác nhận tiếp tục lưu.",
+            code="new_messages",
+        )
+    return selected, deselected
+
+
+def approve_draft_locked(
+    *,
+    appointment_id: int,
+    actor: User,
+    draft_id: int,
+    selected_item_ids: list[str],
+    deselected_item_ids: list[str],
+    saved_symptoms: str,
+    now: datetime,
+) -> None:
+    """Lock and approve a READY draft inside the appointment save transaction."""
+    locked_draft = _require_approvable_draft(
+        User.objects.filter(pk=actor.pk).first(),
+        ConsultationDraft.objects.select_for_update()
+        .select_related("appointment")
+        .filter(pk=draft_id, appointment_id=appointment_id)
+        .first(),
+    )
+
+    if (
+        DraftSourceSnapshot.objects.filter(draft=locked_draft)
+        .exclude(source_status=DraftSourceSnapshot.SourceStatus.CURRENT)
+        .exists()
+    ):
+        raise ConflictError(
+            "Nguồn trích dẫn đã bị sửa hoặc xóa. Vui lòng tạo lại bản nháp.",
+            code="source_changed",
+        )
+
+    locked_draft.status = ConsultationDraft.Status.APPROVED
+    locked_draft.selected_item_ids = selected_item_ids
+    locked_draft.deselected_item_ids = deselected_item_ids
+    locked_draft.saved_symptoms_snapshot = saved_symptoms
+    locked_draft.approved_at = now
+    locked_draft.save(
+        update_fields=[
+            "status",
+            "selected_item_ids",
+            "deselected_item_ids",
+            "saved_symptoms_snapshot",
+            "approved_at",
+            "updated_at",
+        ]
+    )
 
 
 def claim_request(

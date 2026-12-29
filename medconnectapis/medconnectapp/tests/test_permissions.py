@@ -158,11 +158,16 @@ class APIPermissionRegressionTests(APITestCase):
         res_da_list = self.client.get("/appointments/")
         self.assertEqual(res_da_list.status_code, 200)
         self.assertEqual([item["id"] for item in res_da_list.data["results"]], [self.appt_a.pk])
-        self.assertEqual(self.client.get(f"/appointments/{self.appt_a.pk}/").status_code, 200)
+        self.assertEqual(
+            self.client.get(f"/appointments/{self.appt_a.pk}/").status_code, 200
+        )
         self.assertEqual(
             self.client.patch(
                 f"/appointments/{self.appt_a.pk}/",
-                {"symptoms": "Đau đầu"},
+                {
+                    "symptoms": "Đau đầu",
+                    "updated_at": self.appt_a.updated_at.isoformat(),
+                },
                 format="json",
             ).status_code,
             200,

@@ -153,6 +153,7 @@ class AppointmentSerializer(ModelSerializer):
             "end": {"read_only": True},
             "symptoms": {"read_only": True},
             "diagnosis": {"read_only": True},
+            "updated_at": {"read_only": True},
             "doctor": {"write_only": True},
         }
         model = Appointment
@@ -167,6 +168,7 @@ class AppointmentSerializer(ModelSerializer):
             "reason",
             "symptoms",
             "diagnosis",
+            "updated_at",
         ]
 
     def validate(self, attrs):
@@ -187,7 +189,24 @@ class AppointmentSerializer(ModelSerializer):
 
 
 class AppointmentUpdateSerializer(AppointmentSerializer):
+    updated_at = serializers.DateTimeField(required=False)
+    draft_id = serializers.IntegerField(min_value=1, required=False, write_only=True)
+    selected_item_ids = serializers.ListField(
+        child=serializers.CharField(),
+        allow_empty=False,
+        required=False,
+        write_only=True,
+    )
+    accept_new_messages = serializers.BooleanField(
+        required=False, default=False, write_only=True
+    )
+
     class Meta(AppointmentSerializer.Meta):
+        fields = AppointmentSerializer.Meta.fields + [
+            "draft_id",
+            "selected_item_ids",
+            "accept_new_messages",
+        ]
         extra_kwargs = {
             "id": {"read_only": True},
             "user": {"read_only": True},
@@ -201,6 +220,13 @@ class AppointmentUpdateSerializer(AppointmentSerializer):
             "diagnosis": {"read_only": False},
         }
 
+    def validate_accept_new_messages(self, value):
+        if "accept_new_messages" in self.initial_data and not isinstance(
+            self.initial_data["accept_new_messages"], bool
+        ):
+            raise serializers.ValidationError("Phải là giá trị boolean.")
+        return value
+
     def update(self, instance, validated_data):
         return appointment_service.update_appointment(
             appointment=instance,
@@ -210,6 +236,10 @@ class AppointmentUpdateSerializer(AppointmentSerializer):
             diagnosis=validated_data.get("diagnosis"),
             has_symptoms="symptoms" in validated_data,
             has_diagnosis="diagnosis" in validated_data,
+            expected_updated_at=validated_data.get("updated_at"),
+            draft_id=validated_data.get("draft_id"),
+            selected_item_ids=validated_data.get("selected_item_ids"),
+            accept_new_messages=validated_data.get("accept_new_messages", False),
         )
 
 

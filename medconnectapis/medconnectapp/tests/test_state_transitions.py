@@ -275,14 +275,20 @@ class AppointmentTransitionAndAPITests(APITestCase):
 
         res_symptoms = self.client.patch(
             f"/appointments/{appt.pk}/",
-            {"symptoms": "Tự sửa triệu chứng"},
+            {
+                "symptoms": "Tự sửa triệu chứng",
+                "updated_at": appt.updated_at.isoformat(),
+            },
             format="json",
         )
         self.assertEqual(res_symptoms.status_code, 400)
 
         res_diagnosis = self.client.patch(
             f"/appointments/{appt.pk}/",
-            {"diagnosis": self.disease_2.pk},
+            {
+                "diagnosis": self.disease_2.pk,
+                "updated_at": appt.updated_at.isoformat(),
+            },
             format="json",
         )
         self.assertEqual(res_diagnosis.status_code, 400)
@@ -316,7 +322,10 @@ class AppointmentTransitionAndAPITests(APITestCase):
 
         res_2 = self.client.patch(
             f"/appointments/{appt.pk}/",
-            {"symptoms": "Đau họng và ho"},
+            {
+                "symptoms": "Đau họng và ho",
+                "updated_at": appt.updated_at.isoformat(),
+            },
             format="json",
         )
         self.assertEqual(res_2.status_code, 200, res_2.data)
@@ -391,6 +400,7 @@ class OptimisticConcurrencyAndStaleInstanceTests(TestCase):
                 new_status=Appointment.AppointmentStatus.PENDING,
                 symptoms="Bệnh nhân đã hủy",
                 has_symptoms=True,
+                expected_updated_at=instance_for_doctor.updated_at,
             )
 
         appt.refresh_from_db()
