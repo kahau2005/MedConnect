@@ -49,6 +49,7 @@ const ActionBtn = ({ label, a11yLabel, icon, onPress, disabled, danger, loading,
         variant === "outline" && s.btnOutline,
         variant === "chip" && s.btnChip,
         danger && s.btnDanger,
+        disabled && { opacity: 0.5 },
       ]}
       onPress={onPress}
       disabled={disabled}
@@ -70,10 +71,13 @@ const ActionBtn = ({ label, a11yLabel, icon, onPress, disabled, danger, loading,
 
 const ScribeDraftPanel = ({
   scribeState,
+  appliedDraft,
+  disabled: externalDisabled = false,
   onGenerate,
   onResumePolling,
   onRefreshDraft,
   onToggleItem,
+  onApplyDraft,
   onDismiss,
 }) => {
   const [expandedSources, setExpandedSources] = useState({});
@@ -103,16 +107,21 @@ const ScribeDraftPanel = ({
   const isBusy = phase === "submitting" || phase === "polling" || dismissing;
   const isApproved = draft?.status === "APPROVED";
   const usable = !isApproved && canUseDraft(draft, { freshnessCheckFailed });
-  const actionsDisabled = isBusy || checkingFreshness;
+  const actionsDisabled = isBusy || checkingFreshness || externalDisabled;
   const notice = draft && phase === "ready" ? getFreshnessNotice(draft, { freshnessCheckFailed }) : null;
   const groups = draft && phase === "ready" ? getVisibleGroups(draft.structured_payload) : [];
   const counts = draft ? getSelectionCounts(draft.structured_payload, selectedIds) : { selected: 0, total: 0 };
   const newMessages = Array.isArray(draft?.new_messages) ? draft.new_messages : [];
+  const isCurrentlyApplied = Boolean(
+    appliedDraft && draft?.id != null && String(appliedDraft.draftId) === String(draft.id),
+  );
 
   const confirmDismiss = () =>
     Alert.alert(
       "Bỏ qua bản nháp?",
-      "Bản nháp này sẽ được đánh dấu đã bỏ qua. Nội dung nhập tay vẫn được giữ nguyên.",
+      isCurrentlyApplied
+        ? "Bản nháp này đang được gắn vào ô triệu chứng. Nếu bỏ qua, bạn sẽ không thể duyệt bản nháp khi lưu và cần hoàn tác hoặc chuyển sang lưu thủ công."
+        : "Bản nháp này sẽ được đánh dấu đã bỏ qua. Nội dung nhập tay vẫn được giữ nguyên.",
       [
         { text: "Hủy", style: "cancel" },
         { text: "Bỏ qua", style: "destructive", onPress: onDismiss },
@@ -136,7 +145,7 @@ const ScribeDraftPanel = ({
       {phase === "idle" && (
         <View style={s.colGap}>
           <Text style={s.muted}>Chỉ tạo khi bạn yêu cầu. AI không tự lưu hay ghi đè nội dung nhập tay.</Text>
-          <ActionBtn label="Tạo ghi chú từ chat" icon="edit-3" variant="primary" onPress={() => onGenerate(false)} />
+          <ActionBtn label="Tạo ghi chú từ chat" icon="edit-3" variant="primary" onPress={() => onGenerate(false)} disabled={externalDisabled} />
         </View>
       )}
 
@@ -160,8 +169,8 @@ const ScribeDraftPanel = ({
           message={errorMessage || "Hết thời gian chờ trên thiết bị. Yêu cầu trên máy chủ không bị hủy."}
         >
           <View style={s.actions}>
-            <ActionBtn label="Kiểm tra lại" a11yLabel="Kiểm tra lại trạng thái bản nháp" icon="refresh-cw" variant="outline" onPress={onResumePolling} />
-            <ActionBtn label="Tạo lại" a11yLabel="Tạo lại bản nháp" variant="chip" onPress={() => onGenerate(true)} />
+            <ActionBtn label="Kiểm tra lại" a11yLabel="Kiểm tra lại trạng thái bản nháp" icon="refresh-cw" variant="outline" onPress={onResumePolling} disabled={externalDisabled} />
+            <ActionBtn label="Tạo lại" a11yLabel="Tạo lại bản nháp" variant="chip" onPress={() => onGenerate(true)} disabled={externalDisabled} />
           </View>
         </Banner>
       )}
@@ -175,13 +184,14 @@ const ScribeDraftPanel = ({
         >
           <View style={s.actions}>
             {requestId != null && phase === "error" && (
-              <ActionBtn label="Kiểm tra lại" icon="refresh-cw" variant="outline" onPress={onResumePolling} />
+              <ActionBtn label="Kiểm tra lại" icon="refresh-cw" variant="outline" onPress={onResumePolling} disabled={externalDisabled} />
             )}
             <ActionBtn
               label="Thử lại"
               a11yLabel="Thử tạo lại bản nháp"
               variant="outline"
               onPress={() => onGenerate(pendingRetryForceRegenerate ?? Boolean(lastForceRegenerate))}
+              disabled={externalDisabled}
             />
           </View>
         </Banner>
@@ -193,7 +203,7 @@ const ScribeDraftPanel = ({
           message={`Đã bỏ qua bản nháp${draft?.version_number != null ? ` v${draft.version_number}` : ""}. Nội dung nhập tay được giữ nguyên.`}
         >
           <View style={s.actions}>
-            <ActionBtn label="Tạo bản nháp mới" icon="edit-3" variant="outline" onPress={() => onGenerate(false)} />
+            <ActionBtn label="Tạo bản nháp mới" icon="edit-3" variant="outline" onPress={() => onGenerate(false)} disabled={externalDisabled} />
           </View>
         </Banner>
       )}
@@ -217,7 +227,9 @@ const ScribeDraftPanel = ({
             )}
             <View style={s.actions}>
               <ActionBtn label="Kiểm tra" a11yLabel="Kiểm tra lại độ mới nguồn" icon="refresh-cw" onPress={onRefreshDraft} disabled={actionsDisabled} loading={checkingFreshness} />
-              {!isApproved && (
+              {isApproved ? (
+                <ActionBtn label="Tạo bản nháp mới" a11yLabel="Tạo bản nháp mới từ hội thoại" icon="edit-3" onPress={() => onGenerate(false)} disabled={actionsDisabled} />
+              ) : (
                 <>
                   <ActionBtn label="Tạo lại" a11yLabel="Tạo lại nội dung bản nháp" icon="rotate-cw" onPress={() => onGenerate(true)} disabled={actionsDisabled} />
                   <ActionBtn label="Bỏ qua" a11yLabel="Bỏ qua bản nháp" icon="trash-2" onPress={confirmDismiss} disabled={actionsDisabled} danger />
@@ -373,7 +385,23 @@ const ScribeDraftPanel = ({
               </View>
             ))
           )}
-          <Text style={s.phaseNote}>Xem trước & duyệt từng mục. Chức năng áp dụng vào ô triệu chứng sẽ có ở phiên bản tiếp theo.</Text>
+          {!isApproved && groups.length > 0 && counts.total === 0 && (
+            <Text style={s.muted}>Chỉ có câu hỏi nhắc lại — không áp dụng vào ô triệu chứng.</Text>
+          )}
+          {!isApproved && counts.total > 0 && typeof onApplyDraft === "function" && (
+            <ActionBtn
+              label={
+                counts.selected > 0
+                  ? `Áp dụng vào triệu chứng (${counts.selected})`
+                  : "Áp dụng vào triệu chứng"
+              }
+              a11yLabel={`Áp dụng ${counts.selected} mục đã chọn vào ô triệu chứng`}
+              icon="check-square"
+              variant="primary"
+              onPress={onApplyDraft}
+              disabled={!usable || actionsDisabled || counts.selected === 0}
+            />
+          )}
         </View>
       )}
     </View>
@@ -422,7 +450,6 @@ const s = StyleSheet.create({
   subTime: { fontSize: 11, color: "#6B7280" },
   statusPill: { fontSize: 10, fontWeight: "700", color: "#4B5563", backgroundColor: "#E5E7EB", borderRadius: 5, paddingHorizontal: 5, paddingVertical: 1, overflow: "hidden" },
   subText: { fontSize: 12, color: "#111827", lineHeight: 17 },
-  phaseNote: { fontSize: 11, color: "#6B7280", fontStyle: "italic", lineHeight: 16 },
 });
 
 export default ScribeDraftPanel;
