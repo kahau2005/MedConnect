@@ -147,12 +147,13 @@ const isAccessDeniedOrMissing = (error) => {
 
 const makeAbort = () => (typeof AbortController !== "undefined" ? new AbortController() : null);
 
-export function formatSourceTimestamp(value) {
+export function formatSourceTimestamp(value, { includeYear = false } = {}) {
   if (!value) return "";
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return "";
   const p = (n) => String(n).padStart(2, "0");
-  return `${p(d.getHours())}:${p(d.getMinutes())} ${p(d.getDate())}/${p(d.getMonth() + 1)}`;
+  const base = `${p(d.getHours())}:${p(d.getMinutes())} ${p(d.getDate())}/${p(d.getMonth() + 1)}`;
+  return includeYear ? `${base}/${d.getFullYear()}` : base;
 }
 
 export const formatRoleLabel = (role) =>
@@ -206,7 +207,10 @@ export function getFreshnessNotice(draft, { freshnessCheckFailed = false } = {})
       tone: "danger",
       blocked: true,
       title: "Nguồn trích dẫn đã thay đổi",
-      message: "Một hoặc nhiều nguồn đã bị sửa hoặc xóa. Không thể chọn dùng bản nháp này; vui lòng tạo lại.",
+      message:
+        draft.status === "APPROVED"
+          ? "Một hoặc nhiều nguồn của bản nháp đã duyệt đã bị sửa hoặc xóa. Hồ sơ đã lưu vẫn được giữ nguyên."
+          : "Một hoặc nhiều nguồn đã bị sửa hoặc xóa. Không thể chọn dùng bản nháp này; vui lòng tạo lại.",
     };
   }
   return {
@@ -252,6 +256,71 @@ export function getSelectionCounts(payload, selectedIds = {}) {
   let selected = 0;
   for (const id of selectable) if (selectedIds[id]) selected += 1;
   return { selected, total: selectable.size };
+}
+
+export const getSelectedApplicableItemIds = (payload, selectedIds = {}) =>
+  [...getSelectableItemIds(payload)].filter((id) => Boolean(selectedIds[id]));
+
+const APPLIED_SECTION_SPECS = [
+  { key: "findings", heading: "Triệu chứng", filter: (item) => item?.status !== "denied" },
+  { key: "findings", heading: "Triệu chứng phủ nhận", filter: (item) => item?.status === "denied" },
+  { key: "medication_history", heading: "Thuốc đã sử dụng" },
+  { key: "relevant_history", heading: "Tiền sử liên quan" },
+  { key: "allergies", heading: "Dị ứng" },
+  { key: "reported_vitals", heading: "Chỉ số bệnh nhân cung cấp" },
+  { key: "unconfirmed_booking_details", heading: "Thông tin khi đặt lịch" },
+  { key: "conflicts", heading: "Cần xác minh" },
+];
+
+function formatAppliedItemLine(item, groupKey) {
+  const fmt = formatScribeItem(item, groupKey);
+  const status = typeof item?.status === "string" ? item.status.trim() : "";
+  const categoryLabel = item?.category && CATEGORY_LABELS[item.category];
+  const prefix =
+    (groupKey === "unconfirmed_booking_details" || groupKey === "conflicts") && categoryLabel
+      ? `[${categoryLabel}] `
+      : "";
+  const meta = [];
+
+  if (status && status !== "reported" && !(groupKey === "findings" && status === "denied")) {
+    meta.push(STATUS_LABELS[status] || status);
+  }
+  for (const d of fmt.details) meta.push(`${d.label}: ${d.value}`);
+
+  return meta.length > 0 ? `- ${prefix}${fmt.title} (${meta.join("; ")})` : `- ${prefix}${fmt.title}`;
+}
+
+export function buildAppliedSymptomsText(draft, selectedIds = {}, { appointmentCreatedAt = null } = {}) {
+  const payload = draft?.structured_payload;
+  if (!payload || typeof payload !== "object") return "";
+
+  const bookingTime = formatSourceTimestamp(
+    draft.sources?.find((s) => String(s?.ref) === "r1")?.created_at ?? appointmentCreatedAt,
+    { includeYear: true },
+  );
+
+  const sections = [];
+  for (const spec of APPLIED_SECTION_SPECS) {
+    const rawItems = Array.isArray(payload[spec.key]) ? payload[spec.key] : [];
+    const selectedItems = rawItems.filter((item) => {
+      if (item?.id == null) return false;
+      const id = String(item.id);
+      if (id.trim() === "" || !selectedIds[id]) return false;
+      return spec.filter ? spec.filter(item) : true;
+    });
+    if (selectedItems.length === 0) continue;
+
+    const heading =
+      spec.key === "unconfirmed_booking_details"
+        ? bookingTime
+          ? `${spec.heading} (lúc đặt lịch ${bookingTime}):`
+          : `${spec.heading} (chỉ ghi nhận khi đặt lịch):`
+        : `${spec.heading}:`;
+
+    sections.push([heading, ...selectedItems.map((item) => formatAppliedItemLine(item, spec.key))].join("\n"));
+  }
+
+  return sections.join("\n\n");
 }
 
 export function formatScribeItem(item, groupKey) {
@@ -769,6 +838,62 @@ export function createScribeController({ createAuthApi, endpoints, onStateChange
     }
   };
 
+  const CONFLICT_FRESHNESS = {
+    source_changed: "CHANGED",
+    source_unverified: "UNVERIFIED",
+    new_messages: "NEW_MESSAGES",
+  };
+
+  const isCurrentReadyDraft = (draftId) =>
+    draftId != null &&
+    state.draft?.id != null &&
+    String(state.draft.id) === String(draftId) &&
+    state.draft.status === "READY" &&
+    state.phase === "ready" &&
+    inFlight !== "post" &&
+    !isLiveRequest();
+
+  const markDraftApproved = (draftId) => {
+    if (!isCurrentReadyDraft(draftId)) return false;
+    cancelAll();
+    emit({
+      phase: "ready",
+      draft: { ...state.draft, status: "APPROVED" },
+      selectedIds: {},
+      dismissing: false,
+      checkingFreshness: false,
+      errorCode: null,
+      errorMessage: null,
+    });
+    return true;
+  };
+
+  const syncDraftConflict = (draftId, conflictCode) => {
+    if (!isCurrentReadyDraft(draftId)) return false;
+    if (conflictCode === "draft_unavailable") {
+      cancelAll();
+      discardSensitiveState(
+        "Bản nháp này không còn khả dụng. Bạn có thể tạo bản nháp mới hoặc tiếp tục nhập tay.",
+      );
+      return true;
+    }
+    const freshness = CONFLICT_FRESHNESS[conflictCode];
+    if (!freshness) return false;
+    if (conflictCode === "new_messages" && state.draft.freshness !== "CURRENT") return false;
+    cancelAll();
+    emit({
+      phase: "ready",
+      draft: {
+        ...state.draft,
+        freshness,
+        ...(conflictCode === "source_changed" ? { sources: [] } : {}),
+      },
+      checkingFreshness: false,
+      ...(conflictCode === "source_changed" ? { freshnessCheckFailed: false } : {}),
+    });
+    return true;
+  };
+
   return {
     configure,
     setVisibility,
@@ -777,6 +902,8 @@ export function createScribeController({ createAuthApi, endpoints, onStateChange
     refreshDraft,
     toggleItem,
     dismiss,
+    markDraftApproved,
+    syncDraftConflict,
     dispose: () => {
       cancelAll();
       pendingPost = null;

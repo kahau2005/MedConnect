@@ -3,12 +3,15 @@ import assert from "node:assert/strict";
 import { setImmediate as settle } from "node:timers/promises";
 
 import {
+  buildAppliedSymptomsText,
   buildDefaultSelections,
   canUseDraft,
   canUseScribe,
   createScribeController,
   formatScribeItem,
+  formatSourceTimestamp,
   getFreshnessNotice,
+  getSelectedApplicableItemIds,
   getSelectionCounts,
   getVisibleGroups,
   resolveItemSources,
@@ -735,4 +738,126 @@ test("403 on dismiss discards cached draft and request state; 403 on generate wi
   assert.equal(hNoDraft.getState().phase, "error");
   assert.equal(hNoDraft.getState().pendingRetryForceRegenerate, null);
   assert.match(hNoDraft.getState().errorMessage, /quyền/);
+});
+
+test("buildAppliedSymptomsText formats grouped applicable items with r1 booking time and excludes unanswered questions", () => {
+  const draft = makeFullDraft();
+  const selected = {
+    ...buildDefaultSelections(draft.structured_payload),
+    ub1: true,
+    cf1: true,
+    uq1: true,
+  };
+
+  assert.deepEqual(
+    getSelectedApplicableItemIds(draft.structured_payload, selected),
+    ["cf1", "ub1", "f1", "f2", "med1", "rh1", "al1", "vt1"],
+  );
+
+  const text = buildAppliedSymptomsText(draft, selected);
+  assert.match(text, /Triệu chứng:\n- Đau đầu \(Thời gian: 4 ngày; Diễn biến: Tăng nhẹ buổi tối\)/);
+  assert.match(text, /Triệu chứng phủ nhận:\n- Sốt$/m);
+  assert.match(text, /Thuốc đã sử dụng:\n- Paracetamol \(Đã dùng; Liều dùng: 500mg; Đáp ứng: Đỡ nhẹ\)/);
+  assert.match(text, /Tiền sử liên quan:\n- Rối loạn tiền đình \(Đối tượng: Mẹ; Thời điểm: 5 năm\)/);
+  assert.match(text, /Dị ứng:\n- Penicillin \(Phản ứng: Nổi mẩn\)/);
+  assert.match(text, /Chỉ số bệnh nhân cung cấp:\n- Nhiệt độ: 36\.8 °C \(Thời điểm: Sáng nay\)/);
+  assert.ok(text.includes(formatSourceTimestamp("2026-12-27T08:00:00Z", { includeYear: true })));
+  assert.match(text, /Thông tin khi đặt lịch \(lúc đặt lịch .+\):\n- \[Triệu chứng\] Đau nửa đầu từ tuần trước/);
+  assert.match(text, /Cần xác minh:\n- \[Triệu chứng\] Thời gian đau đầu 4 ngày và từ tuần trước/);
+  assert.doesNotMatch(text, /chưa trả lời về buồn nôn/);
+
+  // Fallback to appointment.created_at when r1 has null timestamp.
+  const noR1Time = makeFullDraft({
+    sources: draft.sources.map((s) => (s.ref === "r1" ? { ...s, created_at: null } : s)),
+  });
+  const fallbackText = buildAppliedSymptomsText(noR1Time, { ub1: true }, { appointmentCreatedAt: "2026-12-26T09:30:00Z" });
+  assert.ok(fallbackText.includes(formatSourceTimestamp("2026-12-26T09:30:00Z", { includeYear: true })));
+});
+
+test("markDraftApproved and syncDraftConflict update only matching draft and abort in-flight poll", async () => {
+  const pollDeferred = createDeferred();
+  let getCount = 0;
+  const { controller, calls, getState } = setupHarness({
+    getImpl: () => {
+      getCount += 1;
+      if (getCount === 1) return { data: { request_id: 77, status: "SUCCEEDED", draft: makeFullDraft() } };
+      return pollDeferred.promise;
+    },
+  });
+
+  await controller.generate({ forceRegenerate: false });
+  assert.equal(controller.syncDraftConflict(999, "source_changed"), false);
+  assert.equal(getState().draft.freshness, "CURRENT");
+
+  const refreshPromise = controller.refreshDraft();
+  await settle();
+  assert.equal(controller.syncDraftConflict(501, "source_changed"), true);
+  assert.equal(calls.get[1].config.signal.aborted, true);
+  assert.equal(getState().draft.freshness, "CHANGED");
+  assert.equal(controller.syncDraftConflict(501, "new_messages"), false);
+  assert.equal(getState().draft.freshness, "CHANGED");
+
+  pollDeferred.resolve({ data: { request_id: 77, status: "SUCCEEDED", draft: makeFullDraft() } });
+  await refreshPromise;
+  assert.equal(getState().draft.freshness, "CHANGED");
+
+  assert.equal(controller.markDraftApproved(999), false);
+  assert.equal(controller.markDraftApproved(501), true);
+  assert.equal(getState().draft.status, "APPROVED");
+  assert.deepEqual(getState().selectedIds, {});
+
+  // Still-PENDING appointment allows generating a new draft after APPROVED.
+  assert.equal(await controller.generate({ forceRegenerate: false }), true);
+  assert.equal(calls.post.length, 2);
+});
+
+test("markDraftApproved and syncDraftConflict do not interfere with ongoing regeneration; source_changed masks sources and draft_unavailable clears stale draft", async () => {
+  const v2Post = createDeferred();
+  const v2Poll = createDeferred();
+  let postCall = 0;
+  let getCall = 0;
+  const { controller, calls, getState } = setupHarness({
+    postImpl: () => {
+      postCall += 1;
+      return postCall === 1
+        ? { status: 202, data: { request_id: 77, status: "QUEUED" } }
+        : v2Post.promise;
+    },
+    getImpl: () => {
+      getCall += 1;
+      if (getCall === 1) return { data: { request_id: 77, status: "SUCCEEDED", draft: makeFullDraft() } };
+      return v2Poll.promise;
+    },
+  });
+
+  await controller.generate({ forceRegenerate: false });
+
+  // While v2 POST is submitting, v1 sync/approve must be ignored without aborting v2.
+  const regen = controller.generate({ forceRegenerate: true });
+  assert.equal(controller.syncDraftConflict(501, "source_changed"), false);
+  assert.equal(controller.markDraftApproved(501), false);
+  assert.equal(calls.post[1].config.signal.aborted, false);
+
+  v2Post.resolve({ status: 202, data: { request_id: 78, status: "QUEUED" } });
+  await settle();
+  // While v2 poll is in flight, v1 sync/approve must still be ignored without aborting v2 poll.
+  assert.equal(controller.syncDraftConflict(501, "draft_unavailable"), false);
+  assert.equal(controller.markDraftApproved(501), false);
+  assert.equal(calls.get[1].config.signal.aborted, false);
+
+  v2Poll.resolve({ data: { request_id: 78, status: "SUCCEEDED", draft: makeFullDraft({ id: 502, version_number: 2 }) } });
+  await regen;
+  assert.equal(getState().draft.id, 502);
+
+  // source_changed masks cached source text immediately so deleted text cannot be shown.
+  assert.equal(controller.syncDraftConflict(502, "source_changed"), true);
+  assert.equal(getState().draft.freshness, "CHANGED");
+  assert.deepEqual(getState().draft.sources, []);
+  assert.equal(canUseDraft(getState().draft), false);
+
+  // draft_unavailable clears stale READY draft so it cannot be reapplied.
+  assert.equal(controller.syncDraftConflict(502, "draft_unavailable"), true);
+  assert.equal(getState().phase, "error");
+  assert.equal(getState().draft, null);
+  assert.deepEqual(getState().selectedIds, {});
 });
